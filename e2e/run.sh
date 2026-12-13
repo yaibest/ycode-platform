@@ -20,7 +20,7 @@ cmake -S "$LIBNPF_SRC" -B "$build/libnpf" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DNP
 cmake --build "$build/libnpf" -j8 --target npf_common > "$build/build.log" 2>&1 || { tail -20 "$build/build.log"; exit 1; }
 
 echo "== the platform and the test program"
-(cd "$top" && go build -o "$build/ycode-platform" ./cmd/ycode-platform)
+(cd "$top" && go build ${E2E_RACE:+-race} -o "$build/ycode-platform" ./cmd/ycode-platform)
 # static, with libnpf's internals: the test turns libnpf's VPN bypass off (e2e.c no_bypass)
 L="$build/libnpf"
 cc -std=c99 -Wall -Wextra -O1 -DE2E_MODULE -I"$LIBNPF_SRC/include" "$here/e2e.c" "$L/libnpf_common.a" "$L/libanliu.a" \

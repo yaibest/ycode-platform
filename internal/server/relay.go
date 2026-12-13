@@ -172,9 +172,16 @@ func sameAddr(a, b *net.UDPAddr) bool {
 
 // ---- allocations ----
 
-func (r *Relay) newAlloc(mode string) *Alloc {
+// newAlloc makes an allocation, init fills it in, and only then is it
+// published (the UDP reader finds it by its hint)
+func (r *Relay) newAlloc(mode string, init func(*Alloc)) *Alloc {
 	a := &Alloc{mode: mode, lastRx: time.Now(), binds: bucket{tokens: 8, at: time.Now(), r: rate{8, 250 * time.Millisecond}}}
 	npf.Random(a.key[:])
+	a.siv = npf.SivDerive(a.key[:], npf.LabelRelay)
+	a.rd = npf.RDataDerive(a.key[:])
+	if init != nil {
+		init(a)
+	}
 	r.mu.Lock()
 	for {
 		npf.Random(a.id[:])
@@ -186,8 +193,6 @@ func (r *Relay) newAlloc(mode string) *Alloc {
 		}
 	}
 	r.mu.Unlock()
-	a.siv = npf.SivDerive(a.key[:], npf.LabelRelay)
-	a.rd = npf.RDataDerive(a.key[:])
 	return a
 }
 
@@ -197,14 +202,14 @@ func (r *Relay) alloc(k *Call, side int, udp bool) *Alloc {
 	if udp && r.hasUDP() {
 		mode = "udp"
 	}
-	a := r.newAlloc(mode)
-	a.call, a.side = k, side
-	return a
+	return r.newAlloc(mode, func(a *Alloc) { a.call, a.side = k, side })
 }
 
-func pair(a, b *Alloc) {
+func (r *Relay) pair(a, b *Alloc) {
 	if a != nil && b != nil {
+		r.mu.Lock()
 		a.peer, b.peer = b, a
+		r.mu.Unlock()
 	}
 }
 
@@ -277,15 +282,18 @@ func (r *Relay) release(a *Alloc) int64 {
 
 // idle: both of a call's allocations heard nothing for allocIdle (freed)
 func (r *Relay) idle(k *Call) bool {
+	k.mu.Lock()
+	al := k.alloc
+	k.mu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	n := 0
-	for _, a := range k.alloc {
+	for _, a := range al {
 		if a == nil || a.gone || (a.wsc == nil && time.Since(a.lastRx) > allocIdle) {
 			n++
 		}
 	}
-	return n == 2 && (k.alloc[0] != nil || k.alloc[1] != nil)
+	return n == 2 && (al[0] != nil || al[1] != nil)
 }
 
 func (r *Relay) sweep() {
@@ -754,8 +762,7 @@ func (s *Server) onHomeOpen(c *Conn, m *Msg) {
 		r.release(mine[0])
 		mine = mine[1:]
 	}
-	a := r.newAlloc("udp")
-	a.spare, a.owner = true, who
+	a := r.newAlloc("udp", func(a *Alloc) { a.spare, a.owner = true, who })
 	c.reply(m, obj{"relay": r.describe(a), "time": nowMs()})
 }
 

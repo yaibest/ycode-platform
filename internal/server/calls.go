@@ -185,7 +185,7 @@ func (s *Server) onCall(c *Conn, m *Msg) {
 	if s.relayFor(num) {
 		k.alloc[0] = s.relay.alloc(k, 0, k.a.natUDP)
 		k.alloc[1] = s.relay.alloc(k, 1, k.b.natUDP)
-		pair(k.alloc[0], k.alloc[1])
+		s.relay.pair(k.alloc[0], k.alloc[1])
 		k.rec.Relays = append(k.rec.Relays, k.alloc[0].mode+"/"+k.alloc[1].mode)
 	}
 	rep := obj{}
@@ -401,9 +401,10 @@ func (s *Server) endCall(k *Call, reason, by string, rejected bool) bool {
 		k.rec.EndReason = reason
 		k.rec.EndedBy = by
 	}
+	al := k.alloc
 	k.mu.Unlock()
 	for i := 0; i < 2; i++ {
-		if a := k.alloc[i]; a != nil {
+		if a := al[i]; a != nil {
 			up := s.relay.release(a)
 			if i == 0 {
 				k.rec.Up += up

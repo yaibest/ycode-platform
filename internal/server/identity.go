@@ -437,7 +437,16 @@ func (s *Server) enroll(c *Conn, m *Msg) (string, string) {
 	}
 	serialKey := strconv.FormatUint(uint64(mc.Vendor), 10) + "/" + strconv.FormatUint(uint64(mc.Product), 10) + "/" + d.Serial
 	// rate limits: per serial, per hardware fingerprint, per source IP
-	if !s.lim.allow("enroll-serial:"+serialKey, enrollPerSerial) || !s.lim.allow("enroll-hw:"+npf.B64(hwfp[:]), enrollPerHw) ||
+	// (the same key enrolling again is not counted: it gets its number)
+	known := false
+	dh0 := b64key(c.key)
+	s.store.Do(func(st *State) bool {
+		for _, r := range st.Nodes {
+			known = known || r.DhPub == dh0
+		}
+		return false
+	})
+	if !known && !s.lim.allow("enroll-serial:"+serialKey, enrollPerSerial) || !s.lim.allow("enroll-hw:"+npf.B64(hwfp[:]), enrollPerHw) ||
 		(!isLoopback(c.ip) && !s.lim.allow("enroll-ip:"+c.ip, enrollPerIP)) {
 		return "rate_limited", "rate"
 	}
