@@ -408,3 +408,15 @@ func TestPasswordHash(t *testing.T) {
 		t.Fatal("password")
 	}
 }
+
+// enrolments per hardware fingerprint: 5 at once, then rate_limited
+func TestEnrollRate(t *testing.T) {
+	p := newPlat(t, nil)
+	for i := 0; i < 6; i++ {
+		c := p.dial(npf.NewIdentity())
+		r := p.enroll(c, enrollOpts{serial: "serial-" + strconv.Itoa(i), hw: []string{"board"}})
+		if (i < 5) != (r.Status == "ok") || (i == 5 && (r.Error != "rate_limited" || r.Message != "rate")) {
+			t.Fatalf("enrolment %d: %+v", i, r)
+		}
+	}
+}

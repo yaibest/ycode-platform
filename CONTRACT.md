@@ -1,0 +1,199 @@
+# Contract: ycode ↔ ycode-platform (libnpf 0.9.28)
+
+The contract is libnpf 0.9.28's protocol. This file says how ycode fills
+libnpf's API for this platform, what the platform config file holds, and what
+behaves differently from what ycode's design (`docs/design/remote/`) assumed.
+Everything marked *tested* is exercised by `e2e/run.sh` (the real libnpf);
+the rest is read from libnpf's code.
+
+## 1. The platform config
+
+One JSON file, the same on the host and on the device; `ycode-platform config
+--data DIR` prints it, `--link` prints `ycode://platform/<base64url(JSON)>`
+(base64url without padding, of the compact JSON).
+
+```json
+{
+  "format": "ycode-platform/1",
+  "name": "My platform",
+  "roots": ["<base64url, 32 bytes>"],
+  "serverlist": "<base64url of the signed server list>",
+  "serverlist_serial": 1797185572,
+  "model_cred": "NPFV2.<base64url>",
+  "model": "ycode",
+  "server_url": "wss://platform.example.com:443/sig",
+  "server_pub": "<base64url, 32 bytes>"
+}
+```
+
+| Field | Use |
+|---|---|
+| `format` | `ycode-platform/1`; refuse others |
+| `name` | shown in ycode |
+| `roots` | the root Ed25519 public keys (1, up to `NPF_ROOTS_MAX` = 2): `npf_setup.roots` / `nroots` |
+| `serverlist` | the signed server list blob: `npf_setup.serverlist` / `serverlist_len` (decode it). libnpf keeps newer lists the platform sends in `serverlist_saved` (default `data_dir/serverlist-saved.bin`) and uses the higher serial of the two |
+| `serverlist_serial` | informational (which list the file carries) |
+| `model_cred` | the host's `npf_setup.model_cred`; not used on a device |
+| `model` | the host's `npf_setup.model` |
+| `server_url`, `server_pub` | informational only. libnpf's `npf_setup.server_url` / `server_pub` are a test override ("this one server instead of the list"): do not set them in ycode, the signed list carries the URL and the key |
+
+A config is only as trustworthy as its source: whoever gives a device a config
+decides which root it trusts. The hosts and devices still verify everything
+against that root (the list's signature, the server's Noise key).
+
+## 2. The host (`ycode --remote-host`)
+
+```c
+npf_setup s;  npf_setup_init(&s);
+s.roots = roots;  s.nroots = 1;                    /* config.roots */
+s.serverlist = list;  s.serverlist_len = list_len; /* config.serverlist, decoded */
+s.model_cred = config.model_cred;                  /* enrols at the first start: a number */
+s.serial = NULL;     /* libnpf makes "hw-" + 24 hex of BLAKE2b(key = model seed, machine id)
+                        (MachineGuid / IOPlatformUUID / /etc/machine-id, else the smallest MAC):
+                        the machine-id hash of remote.md, nothing raw goes to the platform */
+s.hw_info = NULL;    /* libnpf reads the hardware items itself (MACs, board, eMMC, SoC; the
+                        machine id when there is nothing else); a container may need hw_info */
+s.model = "ycode";
+s.no_hosted_trust = 1;                             /* hosted_trust = 0 */
+s.machine_peers = 1;                               /* devices without accounts: let in by key */
+npf_options o;  npf_options_init(&o);
+o.role = NPF_ROLE_NODE;  o.data_dir = ".../remote/npf";  o.setup = &s;
+o.app_name = "ycode";  o.app_ver = YCODE_VERSION;
+o.overrides = "remote_admin = off\n";
+```
+
+Then (all *tested*):
+
+- `npf_start`; the event `enrolled` `{number}` comes once, then `online`.
+  `npf_node_get` → `number` (9 digits, Damm check digit). The number and the
+  identity stay in `data_dir`; a host that loses `data_dir` enrols again and
+  gets **its old number back with a new key** if most hardware items match
+  and the old identity has been offline 5 minutes (devices then see the host
+  key changed: remote.md "主机换了密钥时设备不自动连").
+- `npf_resource_put` an `NPF_RES_APP`: `name = "ycode"`, `svc = "ycode"`,
+  `proto = {"ycode/1"}`; nothing else (no tcp/net/socks resources).
+- The pairing password: `npf_pairing_password_set` (8..127 bytes) or read the
+  generated default with `npf_pairing_password_get`.
+- `service_request` callback → `npf_service_answer(n, service, 1, ...)`; the
+  main channel's bytes come to `channel_data`.
+
+### The host's account (owner) — needs a `by_login` module
+
+The platform makes an account the owner of the node it logs in on
+(`account_login` on the node's connection), and with ycode's policy
+(`--share-needs-owner`, the default) share codes need that owner. **libnpf
+refuses a platform-named owner on a host that is not `by_login`**: a
+model-credential device takes its owner only from a bind statement
+(`bind_begin` / `bind_approve` / `bind_commit`), logs "the platform names
+account N the owner: no bind statement in force for it here, refused" and
+sends `owner_reset` (*tested*: then `share_new` fails with `no_owner`). With a
+module whose `create` sets `n->by_login = 1` (`npf/module.h`,
+`npf_register_module` before `npf_create`; the build target `npf_common`,
+internal ABI) the owner is the account logged in, the share codes work, and
+the session comes back after restarts (*tested*):
+
+```c
+static int by_login_create(npf_t *n, char *err, size_t errcap) { n->by_login = 1; return 0; }
+static const npf_module ycode_module = {.name = "ycode", .create = by_login_create};
+npf_register_module(&ycode_module);                /* once, before npf_create */
+...
+npf_request(n, "account_login", "{\"login\":\"...\",\"password\":\"...\"}", 1 /* key proof */, cb, user);
+```
+
+`by_login` has other effects in libnpf (the peers a user adds become the
+account's; `NPF_EACCOUNT` for peers without an account unless
+`NPF_CONFIGURED`): harmless on the host, which adds no peers. libnpf's comment
+says by_login is "not for a device with a vendor credential"; it worked here
+with the model credential. The alternative is the platform's own policy
+switch `--share-needs-owner=false`: share codes recorded under the device
+itself (what libnpf's docs describe for model-credential devices), no account
+on the host at all.
+
+Accounts are made by the operator (`ycode-platform account add`); there is no
+`account_register`, no verification codes, no third-party login. Every
+terminal counts as approved; `kgen` stays 0 and `establish` false, so libnpf
+never runs `primary_init` (no account key, no recovery code).
+
+### Share codes (host)
+
+`npf_share_new(n, &opt, cb, ...)` → `cb(rc, "XXXX-XXXX-XXXX", info)` (*tested*).
+The platform keeps the first group (the locator), the node, its owner, expiry
+and uses; at most 16 live a node; they go when the owner changes. Compose
+`ycode://pair/<platform>/<number>/<code>` from the number and the code.
+
+## 3. The device (the window: `link_remote`)
+
+As remote.md decided: **the node role without any credential** (no number;
+it logs in as a client) so that `local.json` and the pinned host keys survive
+a restart (*tested*: after the device's restart it calls with IK, no
+password). `NPF_ROLE_CLIENT` also calls fine (*tested* in the other e2e
+devices) but, per `npf.h` (`npf_create`), does not restore `local.json`, so
+its pinned key is gone after a restart (not tested here).
+
+```c
+npf_setup s;  npf_setup_init(&s);
+s.roots = roots;  s.nroots = 1;  s.serverlist = list;  s.serverlist_len = list_len;
+s.no_hosted_trust = 1;
+/* no cred, no model_cred: no number */
+o.role = NPF_ROLE_NODE;  o.data_dir = ".../remote/<env>/npf";  o.setup = &s;
+o.app_name = "ycode";  o.app_ver = YCODE_VERSION;
+o.overrides = "remote_admin = off\n";
+```
+
+- **By number and password** (*tested*): `npf_peer_create` with
+  `target = NPF_TARGET_NUMBER`, `number`, `password` (the host's pairing
+  password, the first time only; NULL after: the pinned key, IK),
+  `connect = NPF_CONNECT_KEEP` (or `ONCE`), `flags = NPF_CONFIGURED` (machine
+  to machine: no account here). The `session` callback says `up` with
+  `"path": "relay"` (UDP relay) or `"ws relay"`.
+- **By share code** (*tested*): `npf_request(n, "share_resolve",
+  "{\"locator\":\"XXXX\"}", 0, cb, user)` → `{"data":{"node":"<number>"}}`, then
+  `npf_peer_create` as above with `password` = the whole code
+  (`XXXX-XXXX-XXXX`): libnpf sees it is a share code, pairs with CPace on it
+  and the locator; the host records the device as a member.
+- **The service** (*tested*): `npf_service_open(n, session, "ycode",
+  "ycode/1", body, cb, user, &service)` → `cb(rc = NPF_OK, ..., channel)`;
+  `npf_channel_send` / `channel_data` both ways.
+
+## 4. What ycode must know / do differently
+
+1. **A VPN on the default route breaks reaching a platform on loopback or
+   reachable only through the VPN.** libnpf binds its UDP sockets and the
+   signaling TCP to the physical interface when a VPN has the default route
+   (connect_mode p2p, `src/platform/vpnbypass.c`, `src/ws/tcp.c:98`). On this
+   test machine (a `utun` default route) the host could not reach
+   `wss://127.0.0.1:…`: `npf_ws_connect` fails synchronously, and
+   `node_sig_connect` (`src/node/node_signal.c`, the "cannot connect" branch)
+   schedules the reconnect **without** flipping `sig_via_vpn` (only an
+   asynchronous failure in `sig_failed` flips it), so it never tries through
+   the VPN. The e2e test sets a no-op `npf_udp_hook_set` hook (internal API)
+   to keep the sockets on the default route. For ycode: a platform on a
+   public address is fine; one on a LAN/loopback/Tailscale address behind a
+   default-route VPN is not reachable until libnpf is patched (flip
+   `sig_via_vpn` on that branch too, or don't bypass for private and
+   loopback destinations). `relays_only` (connect_mode secure) also avoids
+   the bypass but changes the session policy.
+2. **libnpf keeps a pointer into the environment for string test hooks**
+   (`npf_th_read`, `NPF_TEST_BLOCK_RELAY` and the other `S(...)` hooks): a
+   test that `unsetenv`s one after `npf_create` leaves a dangling pointer.
+   Only matters for ycode's own tests that use these switches.
+3. **Owner on the host needs `by_login`** (section 2), or the platform's
+   `--share-needs-owner=false`.
+4. **No hole punching yet**: every session is relayed (UDP relay, WS relay as
+   fallback). Relay traffic is not limited (one free tier); `calls.jsonl`
+   records the bytes.
+5. **No UDP signaling**: the server list has no `udp`, so libnpf uses WSS only
+   (its documented fallback; `npf_node_udp_sig` then reports `off`).
+6. Clients without an account get relays here (libnpf's author's platform
+   gives none to anonymous callers; libnpf's caller side uses whatever
+   allocation comes). `--relay-needs-owner` restricts relays to callees with
+   an owner.
+7. The platform refuses `auth: grant` calls and `grant_get` (`unavailable`):
+   with `no_hosted_trust = 1` nothing needs them.
+
+## 5. Versions
+
+The platform answers libnpf 0.9.28 (messages `v: 1`, `acct: 2`). A newer
+libnpf in ycode needs this platform updated first (platform.md). The vectors
+in `internal/npf/testdata/vectors_go.h` are libnpf 0.9.28's
+`tests/unit/vectors_go.h` (there is no `tests/api/vectors_go.h` in 0.9.28).

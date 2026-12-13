@@ -36,7 +36,8 @@ if [ "${E2E_RELAY:-udp}" = ws ]; then uport=0; fi
 share_owner=true
 [ -z "${E2E_ACCOUNT-owner@example.com}" ] && share_owner=false
 udp_arg=""
-[ "$uport" != 0 ] && udp_arg="--udp 127.0.0.1:$uport"
+# E2E_UDP_BIND=0.0.0.0: the relay on the wildcard address (replies from each packet's destination)
+[ "$uport" != 0 ] && udp_arg="--udp ${E2E_UDP_BIND:-127.0.0.1}:$uport"
 cat > "$work/start.sh" <<EOF
 #!/bin/sh
 "$build/ycode-platform" serve --data "$work/platform" --listen 127.0.0.1:$tport $udp_arg --dev-tls \
