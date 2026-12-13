@@ -37,6 +37,19 @@ typedef int (*npf_udp_hook_fn)(int fd, int family, void *arg);
 void npf_udp_hook_set(npf_udp_hook_fn fn, void *arg);
 static int no_bypass(int fd, int family, void *arg) { (void)fd, (void)family, (void)arg; return 0; }
 
+#ifdef E2E_MODULE
+/* E2E_BY_LOGIN: a module that says its user logs in on it (npf/module.h
+ * by_login, as npf's console): the owner is the account logged in here */
+#include "npf/module.h"
+static int by_login_create(npf_t *n, char *err, size_t errcap)
+{
+    (void)err, (void)errcap;
+    n->by_login = 1;
+    return 0;
+}
+static const npf_module by_login_module = {.name = "e2e_by_login", .create = by_login_create};
+#endif
+
 static int fails;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -118,9 +131,16 @@ typedef struct inst {
     int         requests;
 } inst;
 
+static int list_taken;                      /* a host log line said a new server list was taken */
+
 static void on_log(void *user, int level, const char *line)
 {
     inst *i = user;
+    if (strstr(line, "server list: serial") && !strcmp(i->name, "host")) {
+        pthread_mutex_lock(&mu);
+        list_taken++;
+        pthread_mutex_unlock(&mu);
+    }
     if (getenv("E2E_LOG") && level >= NPF_LEVEL_INFO)
         fprintf(stderr, "[%s] %s\n", i->name, line);
 }
@@ -478,6 +498,10 @@ int main(void)
     snprintf(d2dir, sizeof d2dir, "%s/dev2", dir);
     printf("libnpf %s\n", npf_version());
     npf_udp_hook_set(no_bypass, NULL);
+#ifdef E2E_MODULE
+    if (env("E2E_BY_LOGIN", NULL))
+        check(npf_register_module(&by_login_module) == 0, "a by_login module registered");
+#endif
 
     /* ---- the host: enrols, gets a number, publishes ycode ---- */
     if (!make(&host, hdir, NPF_ROLE_NODE, cred, "hw-e2e0123456789abcdef01"))
@@ -500,6 +524,27 @@ int main(void)
     rc = npf_pairing_password_set(host.n, "pairing-e2e-123", err, sizeof err);
     check(rc == NPF_OK || rc == NPF_ESAVE, "host: pairing password set");
 
+    /* ---- an account logged in on the host: its owner (share codes need one) ---- */
+    if (env("E2E_ACCOUNT", NULL)) {
+        char data[256], *st;
+        snprintf(data, sizeof data, "{\"login\":\"%s\",\"password\":\"%s\"}", env("E2E_ACCOUNT", ""),
+                 env("E2E_PASSWORD", ""));
+        rc = npf_request(host.n, "account_login", data, 1, reply_cb, NULL);
+        WAIT_UNTIL(locked_int(&rq_done), 10000);
+        check(rc == NPF_OK && rq_ok, "host: account_login %s", rq_reply);
+        sleep_ms(1500);                     /* the owner as the host takes it (or refuses it: owner_reset) */
+        st = npf_status_json(host.n);
+        {
+            const char *o = st ? strstr(st, "\"owner\":") : NULL;
+            printf("host status: %.40s\n", o ? o : "(no owner key)");
+        }
+        npf_free(st);
+        pthread_mutex_lock(&shmu);
+        rq_done = 0;
+        pthread_mutex_unlock(&shmu);
+    }
+
+
     /* ---- the device: a client, calls by number with the password ---- */
     if (!make(&dev, ddir, NPF_ROLE_CLIENT, NULL, NULL))
         goto out;
@@ -520,8 +565,14 @@ int main(void)
         check(get_int(&host.offlines) > offs, "host: went offline with the platform");
         WAIT_UNTIL(is_online(host.n), 60000);
         check(is_online(host.n) && number_of(host.n) == host.number, "host: online again, the same number");
+        if (env("E2E_ACCOUNT", NULL)) {
+            npf_node_info ni;
+            check(npf_node_get(host.n, &ni) == NPF_OK && ni.account_id != 0,
+                  "host: its account session again after the restart (account %llu)", (unsigned long long)ni.account_id);
+        }
         WAIT_UNTIL(is_online(dev.n), 60000);
         check(is_online(dev.n), "device: online again");
+        check(get_int(&list_taken) > 0, "host: took the server list signed again meanwhile (a higher serial)");
         svc_reset();
         check(call_and_talk(&dev, &host, NULL, "second call (after the restart, pinned key)"),
               "second call: bytes both ways");
