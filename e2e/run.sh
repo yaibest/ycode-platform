@@ -67,7 +67,7 @@ trap 'kill $(cat "$work/pid") 2>/dev/null || true' EXIT INT TERM
 cfg=$("$build/ycode-platform" config --data "$work/platform")
 field() { printf '%s' "$cfg" | python3 -c 'import json,sys; c=json.load(sys.stdin); v=c[sys.argv[1]]; print(v[0] if isinstance(v,list) else v)' "$1"; }
 export E2E_ROOT=$(field roots) E2E_LIST=$(field serverlist) E2E_MODEL_CRED=$(field model_cred)
-export E2E_DIR="$work" E2E_RESTART=${E2E_RESTART:-$work/restart.sh} E2E_SHARE=${E2E_SHARE:-1} E2E_BRIDGE=${E2E_BRIDGE:-1}
+export E2E_DIR="$work" E2E_RESTART=${E2E_RESTART:-$work/restart.sh} E2E_SHARE=${E2E_SHARE:-1} E2E_BRIDGE=${E2E_BRIDGE:-1} E2E_DEV_RESTART=${E2E_DEV_RESTART:-1}
 [ "$uport" != 0 ] && export E2E_SWITCH=${E2E_SWITCH:-127.0.0.1:$uport}
 
 echo "== e2e (platform on 127.0.0.1:$tport, udp relay ${uport}, data $work)"

@@ -485,7 +485,7 @@ int main(void)
     static const char *const proto[] = {"ycode/1"};
     npf_resource r;
     char err[256];
-    int rc;
+    int rc, dev_role = !strcmp(env("E2E_DEV_ROLE", "node"), "client") ? NPF_ROLE_CLIENT : NPF_ROLE_NODE;
     if (!dir || !cred || !getenv("E2E_ROOT") || !getenv("E2E_LIST")) {
         fprintf(stderr, "e2e: E2E_DIR, E2E_MODEL_CRED, E2E_ROOT and E2E_LIST are needed (e2e/run.sh)\n");
         return 2;
@@ -545,12 +545,14 @@ int main(void)
     }
 
 
-    /* ---- the device: a client, calls by number with the password ---- */
-    if (!make(&dev, ddir, NPF_ROLE_CLIENT, NULL, NULL))
+    /* ---- the device calls by number with the password: E2E_DEV_ROLE=node a NODE
+     * without a credential (no number: logs in as a client, keeps local.json), else a CLIENT ---- */
+    if (!make(&dev, ddir, dev_role, NULL, NULL))
         goto out;
     check(npf_start(dev.n) == NPF_OK, "device: started");
     WAIT_UNTIL(is_online(dev.n), 20000);
-    check(is_online(dev.n), "device: online (a client, no number)");
+    check(is_online(dev.n) && number_of(dev.n) == 0, "device: online (%s role, no number)",
+          dev_role == NPF_ROLE_NODE ? "node" : "client");
     svc_reset();
     check(call_and_talk(&dev, &host, "pairing-e2e-123", "first call (password pairing)"), "first call: bytes both ways");
 
@@ -576,6 +578,23 @@ int main(void)
         svc_reset();
         check(call_and_talk(&dev, &host, NULL, "second call (after the restart, pinned key)"),
               "second call: bytes both ways");
+    }
+
+    /* ---- the device restarts (ycode's window: a NODE without a credential keeps
+     * its pinned host keys in data_dir): no password needed ---- */
+    if (env("E2E_DEV_RESTART", NULL)) {
+        npf_stop(dev.n);
+        npf_destroy(dev.n);
+        memset(&dev, 0, sizeof dev);
+        dev.name = "device";
+        if (!make(&dev, ddir, dev_role, NULL, NULL))
+            goto out;
+        npf_start(dev.n);
+        WAIT_UNTIL(is_online(dev.n), 20000);
+        check(is_online(dev.n) && number_of(dev.n) == 0, "device: started again, online, still no number");
+        svc_reset();
+        check(call_and_talk(&dev, &host, NULL, "device restarted (pinned key from data_dir)"),
+              "device restart: bytes both ways without a password");
     }
 
     /* ---- a share code: the host makes one, a second device resolves and pairs ---- */
