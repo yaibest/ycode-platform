@@ -1,0 +1,206 @@
+// Package server is the platform: the signaling (WSS with Noise XK inside),
+// enrolment and login, calls, the UDP and WS relays, the minimal accounts
+// and share codes, as libnpf 0.9.28 expects them (docs/protocol in libnpf).
+package server
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"errors"
+	"log"
+	"math/big"
+	"net"
+	"net/http"
+	"net/url"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+// Config is what serve takes from its command line.
+type Config struct {
+	Data      string // the data directory (keys.json, state.json, calls.jsonl)
+	Listen    string // the TCP address of the WSS listener (signaling and the WS relay)
+	UDPListen []string
+	CertFile  string
+	KeyFile   string
+	DevTLS    bool // a self-signed certificate made at start (libnpf does not verify TLS: security.md 7.1)
+	NoTLS     bool // plain ws:// (behind a TLS-terminating proxy)
+	Redirect  int  // tests and maintenance: send every login a redirect to this server id
+	// policy
+	ShareNeedsOwner bool // share codes only for a node with an owner account (ycode: yes)
+	RelayNeedsOwner bool // relays only when the callee has an owner account (off: everyone, one free tier)
+	Log             *log.Logger
+}
+
+type Server struct {
+	cfg   Config
+	keys  *Keys
+	store *Store
+	log   *log.Logger
+
+	mu      sync.Mutex
+	nodes   map[uint64]*Conn   // logged-in node connections by number
+	clients map[[32]byte]*Conn // logged-in client connections by key
+	calls   map[string]*Call   // by call_id (base64url)
+	perIP   map[string]int     // connections not logged in, by source IP
+	replace map[uint64][]int64 // a number's replacements in the last hour (clone detection 5.4)
+
+	relay *Relay
+	lim   *limits
+	http  *http.Server
+	ln    net.Listener
+	done  chan struct{}
+}
+
+func New(cfg Config) (*Server, error) {
+	if cfg.Log == nil {
+		cfg.Log = log.Default()
+	}
+	k, err := LoadKeys(cfg.Data)
+	if err != nil {
+		return nil, err
+	}
+	st, err := OpenStore(cfg.Data)
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{cfg: cfg, keys: k, store: st, log: cfg.Log, nodes: map[uint64]*Conn{},
+		clients: map[[32]byte]*Conn{}, calls: map[string]*Call{}, perIP: map[string]int{},
+		replace: map[uint64][]int64{}, lim: newLimits(), done: make(chan struct{})}
+	if k.ServerList == "" {
+		k.SignList()
+		if err := k.Save(cfg.Data); err != nil {
+			return nil, err
+		}
+	}
+	s.relay = newRelay(s)
+	return s, nil
+}
+
+func (s *Server) logf(f string, a ...any) { s.log.Printf(f, a...) }
+
+// paths of the signaling and the WS relay, from the URLs in keys.json
+func pathOf(u, def string) string {
+	p, err := url.Parse(u)
+	if err != nil || p.Path == "" {
+		return def
+	}
+	return p.Path
+}
+
+// Start listens (TCP and UDP) and serves in the background.
+func (s *Server) Start() error {
+	for _, a := range s.cfg.UDPListen {
+		if err := s.relay.listenUDP(a); err != nil {
+			return err
+		}
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc(pathOf(s.keys.URL, "/sig"), s.serveSig)
+	mux.HandleFunc(pathOf(s.keys.RelayWS, "/relay"), s.relay.serveWS)
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok\n")) })
+	s.http = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ErrorLog: s.log}
+	ln, err := net.Listen("tcp", s.cfg.Listen)
+	if err != nil {
+		return err
+	}
+	if !s.cfg.NoTLS {
+		var cert tls.Certificate
+		if s.cfg.CertFile != "" {
+			cert, err = tls.LoadX509KeyPair(s.cfg.CertFile, s.cfg.KeyFile)
+		} else if s.cfg.DevTLS {
+			cert, err = selfSigned()
+		} else {
+			err = errors.New("TLS: give --cert and --key, --dev-tls or --no-tls")
+		}
+		if err != nil {
+			ln.Close()
+			return err
+		}
+		ln = tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+	}
+	s.ln = ln
+	go s.http.Serve(ln)
+	go s.sweep()
+	s.logf("platform %q: signaling %s, relay ws %s, relay udp %v, server key %s", s.keys.Name, s.keys.URL,
+		s.keys.RelayWS, s.cfg.UDPListen, b64key(s.keys.ServerPub()))
+	return nil
+}
+
+func (s *Server) Addr() net.Addr { return s.ln.Addr() }
+
+// Stop closes everything (the nodes reconnect to the next one).
+func (s *Server) Stop() {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	s.http.Shutdown(ctx)
+	s.mu.Lock()
+	var cs []*Conn
+	for _, c := range s.nodes {
+		cs = append(cs, c)
+	}
+	for _, c := range s.clients {
+		cs = append(cs, c)
+	}
+	s.mu.Unlock()
+	for _, c := range cs {
+		c.close("shutdown")
+	}
+	s.relay.close()
+	close(s.done)
+}
+
+func selfSigned() (tls.Certificate, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: "ycode-platform"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(10 * 365 * 24 * time.Hour),
+		DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
+}
+
+var upgrader = websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 4096,
+	CheckOrigin: func(*http.Request) bool { return true }}
+
+func remoteIP(r *http.Request) string {
+	h, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return h
+}
+
+func isLoopback(ip string) bool {
+	p := net.ParseIP(ip)
+	return p != nil && p.IsLoopback()
+}
+
+// sweep: the periodic work (relay allocations idle, call records of
+// finished calls, rate limiters).
+func (s *Server) sweep() {
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+		case <-s.done:
+			return
+		}
+		s.relay.sweep()
+		s.callsSweep()
+		s.lim.sweep()
+	}
+}

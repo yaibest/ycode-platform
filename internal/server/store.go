@@ -1,0 +1,170 @@
+package server
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+// Store is the platform's state in DATA/state.json, written whole (a
+// temporary file renamed) after each change. Enough for one server and
+// thousands of nodes; call records go to DATA/calls.jsonl, one per line.
+type Store struct {
+	mu    sync.Mutex
+	path  string
+	calls *os.File
+	mtime time.Time // of the file as last read or written: another writer (the account command) is read again
+	S     State
+}
+
+type State struct {
+	Nodes    map[string]*NodeRec    `json:"nodes"`    // by number
+	Accounts map[string]*AccountRec `json:"accounts"` // by account id
+	Shares   map[string]*ShareRec   `json:"shares"`   // by locator
+	Enrolled map[string]int         `json:"enrolled"` // model name -> enrolments
+}
+
+type HwItem struct {
+	K string `json:"k"`
+	H string `json:"h"` // base64url, 16 bytes
+}
+
+type NodeRec struct {
+	Number     uint64   `json:"number"`
+	DhPub      string   `json:"dh_pub"`
+	SignPub    string   `json:"sign_pub"`
+	Model      string   `json:"model"` // the registered model's name
+	Vendor     uint32   `json:"vendor"`
+	Product    uint32   `json:"product"`
+	Serial     string   `json:"serial"`
+	Hw         []HwItem `json:"hw"`
+	KeyGen     uint32   `json:"key_gen"`
+	Enrolled   int64    `json:"enrolled"`
+	LastSeen   int64    `json:"last_seen"`
+	CertUntil  int64    `json:"cert_until"`
+	Owner      string   `json:"owner,omitempty"`    // account id
+	OwnerOp    string   `json:"owner_op,omitempty"` // the lid of the login that made it
+	HostDigest string   `json:"host_digest,omitempty"`
+	Host       string   `json:"host,omitempty"`
+	Name       string   `json:"name,omitempty"`
+	Disabled   string   `json:"disabled,omitempty"` // a reason: refused at login
+	FrozenTill int64    `json:"frozen_till,omitempty"`
+}
+
+type AccountRec struct {
+	ID        string            `json:"id"`
+	Login     string            `json:"login"`
+	Name      string            `json:"name"`
+	PwHash    string            `json:"pw_hash"`
+	Created   int64             `json:"created"`
+	Terminals map[string]string `json:"terminals"` // key fingerprint (decimal) -> its login's lid (base64url)
+}
+
+type ShareRec struct {
+	Locator string `json:"locator"`
+	Node    string `json:"node"`
+	Owner   string `json:"owner"`
+	Expires int64  `json:"expires"`
+	Uses    int    `json:"uses"`
+}
+
+func (s *Store) load() error {
+	b, err := os.ReadFile(s.path)
+	if err == nil {
+		var st State
+		if err := json.Unmarshal(b, &st); err != nil {
+			return err
+		}
+		s.S = st
+		if fi, err := os.Stat(s.path); err == nil {
+			s.mtime = fi.ModTime()
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	s.fill()
+	return nil
+}
+
+func OpenStore(dir string) (*Store, error) {
+	s := &Store{path: filepath.Join(dir, "state.json")}
+	if err := s.load(); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "calls.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+	if err != nil {
+		return nil, err
+	}
+	s.calls = f
+	return s, nil
+}
+
+func (s *Store) fill() {
+	if s.S.Nodes == nil {
+		s.S.Nodes = map[string]*NodeRec{}
+	}
+	if s.S.Accounts == nil {
+		s.S.Accounts = map[string]*AccountRec{}
+	}
+	if s.S.Shares == nil {
+		s.S.Shares = map[string]*ShareRec{}
+	}
+	if s.S.Enrolled == nil {
+		s.S.Enrolled = map[string]int{}
+	}
+}
+
+// Do runs fn under the store's lock and saves when it says so.
+func (s *Store) Do(fn func(st *State) bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if fi, err := os.Stat(s.path); err == nil && !fi.ModTime().Equal(s.mtime) {
+		s.load()
+	}
+	if !fn(&s.S) {
+		return nil
+	}
+	b, err := json.Marshal(&s.S)
+	if err != nil {
+		return err
+	}
+	if err := writeFileAtomic(s.path, b, 0600); err != nil {
+		return err
+	}
+	if fi, err := os.Stat(s.path); err == nil {
+		s.mtime = fi.ModTime()
+	}
+	return nil
+}
+
+// CallRecord is one call's line in calls.jsonl (signaling.md "呼叫记录").
+type CallRecord struct {
+	CallID    string   `json:"call_id"`
+	Start     int64    `json:"start"`
+	Accepted  int64    `json:"accepted,omitempty"`
+	Result    string   `json:"result"`
+	End       int64    `json:"end,omitempty"`
+	EndReason string   `json:"end_reason,omitempty"`
+	EndedBy   string   `json:"ended_by,omitempty"`
+	Caller    string   `json:"caller"`
+	CallerIP  string   `json:"caller_ip"`
+	CallerApp string   `json:"caller_app,omitempty"`
+	Callee    string   `json:"callee"`
+	CalleeIP  string   `json:"callee_ip"`
+	Auth      string   `json:"auth"`
+	Relays    []string `json:"relays,omitempty"`
+	Up        int64    `json:"up"`
+	Down      int64    `json:"down"`
+}
+
+func (s *Store) Record(r *CallRecord) {
+	b, _ := json.Marshal(r)
+	s.mu.Lock()
+	s.calls.Write(append(b, '\n'))
+	s.mu.Unlock()
+}
+
+func nowS() int64  { return time.Now().Unix() }
+func nowMs() int64 { return time.Now().UnixMilli() }

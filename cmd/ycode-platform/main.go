@@ -1,0 +1,275 @@
+// ycode-platform: a self-hostable platform for libnpf 0.9.28 (signaling,
+// enrolment, relays, minimal accounts) for ycode's remote mode.
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"ycode-platform/internal/npf"
+	"ycode-platform/internal/server"
+)
+
+const usage = `ycode-platform: the platform ycode's remote mode reaches hosts through (libnpf 0.9.28)
+
+  ycode-platform serve  --data DIR [--public HOST] [--listen :443] [--udp :3478] [TLS] [policy]
+        run the platform; with --public and no keys yet in DIR, makes them first (init)
+  ycode-platform init   --data DIR --public HOST [--name NAME] [--port 443] [--udp-port 3478]
+        make the keys: root, intermediates, vendor, model "ycode", the server's Noise key,
+        and the signed server list (DIR/keys.json, 0600)
+  ycode-platform serverlist --data DIR [--url wss://...] [--relay-ws wss://...] [--relay-udp IP:PORT,...]
+        sign a new server list (a higher serial), after the addresses changed
+  ycode-platform config --data DIR [--link]
+        the platform config JSON ycode imports (or its ycode://platform/... link)
+  ycode-platform model-cred --data DIR [--model ycode]
+        the model credential NPFV2... the hosts enrol with
+  ycode-platform account add --data DIR --login LOGIN --password PASSWORD [--name NAME]
+        an account (owner of the hosts that log in to it)
+
+TLS: --cert FILE --key FILE, or --dev-tls (a self-signed certificate: libnpf does not
+verify TLS, security.md 7.1), or --no-tls (plain ws:// behind a TLS proxy).
+Policy: --share-needs-owner (default true), --relay-needs-owner (default false).
+`
+
+func die(f string, a ...any) {
+	fmt.Fprintf(os.Stderr, "ycode-platform: "+f+"\n", a...)
+	os.Exit(1)
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Print(usage)
+		os.Exit(2)
+	}
+	switch os.Args[1] {
+	case "serve":
+		serve(os.Args[2:])
+	case "init":
+		initCmd(os.Args[2:])
+	case "serverlist":
+		serverlist(os.Args[2:])
+	case "config":
+		config(os.Args[2:])
+	case "model-cred":
+		modelCred(os.Args[2:])
+	case "account":
+		account(os.Args[2:])
+	case "-h", "--help", "help":
+		fmt.Print(usage)
+	default:
+		fmt.Print(usage)
+		os.Exit(2)
+	}
+}
+
+type initOpts struct {
+	name, public string
+	port, udp    int
+	noTLS        bool
+}
+
+func (o *initOpts) urls() (string, string, []string) {
+	scheme := "wss"
+	if o.noTLS {
+		scheme = "ws"
+	}
+	host := o.public
+	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+		host = "[" + host + "]"
+	}
+	base := fmt.Sprintf("%s://%s:%d", scheme, host, o.port)
+	var udp []string
+	if o.udp > 0 {
+		if ip := net.ParseIP(o.public); ip != nil && ip.To4() != nil {
+			udp = []string{fmt.Sprintf("%s:%d", ip.To4(), o.udp)}
+		} else if ips, err := net.LookupIP(o.public); err == nil {
+			for _, ip := range ips {
+				if ip.To4() != nil {
+					udp = append(udp, fmt.Sprintf("%s:%d", ip.To4(), o.udp))
+					break
+				}
+			}
+		}
+	}
+	return base + "/sig", base + "/relay", udp
+}
+
+func makeKeys(dir string, o *initOpts) *server.Keys {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		die("%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "keys.json")); err == nil {
+		die("%s/keys.json exists: a platform is there already", dir)
+	}
+	sig, relay, udp := o.urls()
+	k, err := server.GenerateKeys(o.name, sig, relay, udp)
+	if err != nil {
+		die("%v", err)
+	}
+	k.SignList()
+	if err := k.Save(dir); err != nil {
+		die("%v", err)
+	}
+	fmt.Fprintf(os.Stderr, "platform %q made in %s: signaling %s, relay %s %v\n", o.name, dir, sig, relay, udp)
+	return k
+}
+
+func initFlags(fs *flag.FlagSet, o *initOpts) {
+	fs.StringVar(&o.name, "name", "ycode platform", "the platform's name (shown in ycode)")
+	fs.StringVar(&o.public, "public", "", "the host name or IP the nodes reach this server at")
+	fs.IntVar(&o.port, "port", 443, "the public TCP port (signaling and the WS relay)")
+	fs.IntVar(&o.udp, "udp-port", 3478, "the public UDP port of the relay (0: no UDP relay)")
+}
+
+func initCmd(args []string) {
+	fs := flag.NewFlagSet("init", flag.ExitOnError)
+	dir := fs.String("data", "", "the data directory")
+	var o initOpts
+	initFlags(fs, &o)
+	fs.BoolVar(&o.noTLS, "no-tls", false, "the URLs are ws:// (a TLS proxy in front)")
+	fs.Parse(args)
+	if *dir == "" || o.public == "" {
+		die("init needs --data and --public")
+	}
+	makeKeys(*dir, &o)
+}
+
+func serve(args []string) {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	var cfg server.Config
+	var o initOpts
+	fs.StringVar(&cfg.Data, "data", "", "the data directory")
+	fs.StringVar(&cfg.Listen, "listen", ":443", "the TCP address to listen on (WSS: signaling, WS relay)")
+	udp := fs.String("udp", "", "UDP relay addresses to listen on, comma-separated (default :UDP-PORT when the keys name a UDP relay)")
+	fs.StringVar(&cfg.CertFile, "cert", "", "TLS certificate (PEM)")
+	fs.StringVar(&cfg.KeyFile, "key", "", "TLS key (PEM)")
+	fs.BoolVar(&cfg.DevTLS, "dev-tls", false, "a self-signed TLS certificate")
+	fs.BoolVar(&cfg.NoTLS, "no-tls", false, "plain ws:// (behind a TLS-terminating proxy)")
+	fs.IntVar(&cfg.Redirect, "redirect", 0, "tests, maintenance: tell every node logging in to move to this server id")
+	fs.BoolVar(&cfg.ShareNeedsOwner, "share-needs-owner", true, "share codes only for hosts with an owner account")
+	fs.BoolVar(&cfg.RelayNeedsOwner, "relay-needs-owner", false, "relays only to hosts with an owner account")
+	initFlags(fs, &o)
+	fs.Parse(args)
+	if cfg.Data == "" {
+		die("serve needs --data")
+	}
+	o.noTLS = cfg.NoTLS
+	if _, err := os.Stat(filepath.Join(cfg.Data, "keys.json")); os.IsNotExist(err) {
+		if o.public == "" {
+			die("no keys in %s: give --public HOST to make them (or run init)", cfg.Data)
+		}
+		makeKeys(cfg.Data, &o)
+	}
+	if *udp != "" {
+		cfg.UDPListen = strings.Split(*udp, ",")
+	} else if k, err := server.LoadKeys(cfg.Data); err == nil && len(k.RelayUDP) > 0 {
+		_, p, _ := net.SplitHostPort(k.RelayUDP[0])
+		cfg.UDPListen = []string{":" + p}
+	}
+	cfg.Log = log.New(os.Stderr, "", log.LstdFlags|log.Lmicroseconds)
+	s, err := server.New(cfg)
+	if err != nil {
+		die("%v", err)
+	}
+	if err := s.Start(); err != nil {
+		die("%v", err)
+	}
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	<-ch
+	s.Stop()
+}
+
+func serverlist(args []string) {
+	fs := flag.NewFlagSet("serverlist", flag.ExitOnError)
+	dir := fs.String("data", "", "the data directory")
+	url := fs.String("url", "", "the signaling URL (wss://HOST:PORT/sig)")
+	ws := fs.String("relay-ws", "", "the WS relay URL")
+	udp := fs.String("relay-udp", "", "the UDP relay's public addresses, comma-separated (\"-\": none)")
+	fs.Parse(args)
+	k, err := server.LoadKeys(*dir)
+	if err != nil {
+		die("%v", err)
+	}
+	if *url != "" {
+		k.URL = *url
+	}
+	if *ws != "" {
+		k.RelayWS = *ws
+	}
+	if *udp == "-" {
+		k.RelayUDP = nil
+	} else if *udp != "" {
+		k.RelayUDP = strings.Split(*udp, ",")
+	}
+	k.SignList()
+	if err := k.Save(*dir); err != nil {
+		die("%v", err)
+	}
+	fmt.Printf("server list serial %d signed (restart serve to hand it out)\n", k.ListSerial)
+}
+
+func config(args []string) {
+	fs := flag.NewFlagSet("config", flag.ExitOnError)
+	dir := fs.String("data", "", "the data directory")
+	link := fs.Bool("link", false, "print the ycode://platform/... link instead")
+	fs.Parse(args)
+	k, err := server.LoadKeys(*dir)
+	if err != nil {
+		die("%v", err)
+	}
+	c, err := k.Config()
+	if err != nil {
+		die("%v", err)
+	}
+	b, _ := json.MarshalIndent(c, "", "  ")
+	if *link {
+		cb, _ := json.Marshal(c)
+		fmt.Println("ycode://platform/" + npf.B64(cb))
+		return
+	}
+	fmt.Println(string(b))
+}
+
+func modelCred(args []string) {
+	fs := flag.NewFlagSet("model-cred", flag.ExitOnError)
+	dir := fs.String("data", "", "the data directory")
+	model := fs.String("model", "ycode", "the model")
+	fs.Parse(args)
+	k, err := server.LoadKeys(*dir)
+	if err != nil {
+		die("%v", err)
+	}
+	s, err := k.ModelCred(*model)
+	if err != nil {
+		die("%v", err)
+	}
+	fmt.Println(s)
+}
+
+func account(args []string) {
+	if len(args) < 1 || args[0] != "add" {
+		die("account add --data DIR --login LOGIN --password PASSWORD [--name NAME]")
+	}
+	fs := flag.NewFlagSet("account add", flag.ExitOnError)
+	dir := fs.String("data", "", "the data directory")
+	login := fs.String("login", "", "the login name (an email address, a name)")
+	pw := fs.String("password", "", "the password (8 characters at least)")
+	name := fs.String("name", "", "the display name")
+	fs.Parse(args[1:])
+	id, err := server.AddAccount(*dir, *login, *name, *pw)
+	if err != nil {
+		die("%v", err)
+	}
+	fmt.Println("account " + id)
+	_ = strconv.Itoa
+}

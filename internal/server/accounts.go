@@ -1,0 +1,397 @@
+package server
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"strings"
+
+	"golang.org/x/crypto/argon2"
+
+	"ycode-platform/internal/npf"
+)
+
+// The minimal accounts (ycode platform.md "账户（最小）"): an account is a
+// login name and a password made by the operator (ycode-platform account
+// add); logging in on a node makes the account its owner; every terminal
+// counts as approved; no account keys, no recovery codes.
+
+func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
+
+func hashPassword(pw string) string {
+	var salt [16]byte
+	npf.Random(salt[:])
+	h := argon2.IDKey([]byte(pw), salt[:], 3, 64*1024, 1, 32)
+	return "argon2id$" + npf.B64(salt[:]) + "$" + npf.B64(h)
+}
+
+func checkPassword(stored, pw string) bool {
+	p := strings.Split(stored, "$")
+	if len(p) != 3 || p[0] != "argon2id" {
+		return false
+	}
+	salt, err1 := npf.UnB64(p[1])
+	want, err2 := npf.UnB64(p[2])
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	h := argon2.IDKey([]byte(pw), salt, 3, 64*1024, 1, 32)
+	return subtle.ConstantTimeCompare(h, want) == 1
+}
+
+// AddAccount: the operator's command (ycode-platform account add).
+func AddAccount(dir, login, name, password string) (string, error) {
+	st, err := OpenStore(dir)
+	if err != nil {
+		return "", err
+	}
+	if login == "" || len(password) < 8 {
+		return "", errors.New("a login and a password of 8 characters at least")
+	}
+	if name == "" {
+		name = login
+		if i := strings.IndexByte(login, '@'); i > 0 {
+			name = login[:i]
+		}
+	}
+	var id string
+	err = st.Do(func(s *State) bool {
+		for _, a := range s.Accounts {
+			if strings.EqualFold(a.Login, login) {
+				err = errors.New("that login exists")
+				return false
+			}
+		}
+		for {
+			var b [8]byte
+			npf.Random(b[:])
+			v := npf.LE64(b[:]) % 1000000000000
+			if v < 1000 {
+				continue
+			}
+			id = strconv.FormatUint(v, 10)
+			if s.Accounts[id] == nil {
+				break
+			}
+		}
+		s.Accounts[id] = &AccountRec{ID: id, Login: login, Name: name, PwHash: hashPassword(password), Created: nowS(),
+			Terminals: map[string]string{}}
+		return true
+	})
+	return id, err
+}
+
+func maskLogin(l string) string {
+	if i := strings.IndexByte(l, '@'); i > 0 {
+		k := 2
+		if i < k {
+			k = i
+		}
+		return l[:k] + "***" + l[i:]
+	}
+	if len(l) > 4 {
+		return l[:2] + "****" + l[len(l)-2:]
+	}
+	return l
+}
+
+// sessionOf: the account session a presented client certificate (its leaf
+// only) still stands for: signed by our issuer, this connection's key, not
+// expired, its login the terminal's current one.
+func (s *Server) sessionOf(c *Conn, certB64 string) (string, []byte) {
+	b, err := npf.UnB64(certB64)
+	if err != nil {
+		return "", nil
+	}
+	if ic, n, err := npf.ParseCert(b); err == nil && n < len(b) && ic.Type == npf.CertIntermediate {
+		b = b[n:] // the whole chain sent: the leaf of it
+	}
+	leaf, n, err := npf.ParseCert(b)
+	ip := s.keys.IssuerPub()
+	if err != nil || n != len(b) || leaf.Type != npf.CertClient || !leaf.CheckSig(ip[:]) || leaf.DhPub != c.key ||
+		!leaf.ValidAt(nowS()) || len(leaf.Lid) != 16 {
+		return "", nil
+	}
+	acct := strconv.FormatUint(leaf.Account, 10)
+	ok := false
+	s.store.Do(func(st *State) bool {
+		a := st.Accounts[acct]
+		ok = a != nil && a.Terminals[strconv.FormatUint(c.fp, 10)] == npf.B64(leaf.Lid)
+		return false
+	})
+	if !ok {
+		return "", nil
+	}
+	c.signPub = leaf.SignPub
+	return acct, leaf.Lid
+}
+
+// the session's state (signaling.md "终端"): approved, no account key
+func (s *Server) sessionInto(c *Conn, w obj) {
+	w["account_id"] = c.account
+	w["lid"] = npf.B64(c.lid)
+	w["gen"] = 1
+	w["kgen"] = 0
+	w["approved"] = true
+	w["primary"] = false
+	w["has_primary"] = false
+	w["establish"] = false
+	w["escrow"] = obj{"ver": 0}
+}
+
+func (s *Server) issueClientCert(c *Conn, acct string, lid []byte) []byte {
+	id, _ := strconv.ParseUint(acct, 10, 64)
+	now := nowS()
+	var serial [8]byte
+	npf.Random(serial[:])
+	ct := &npf.Cert{Type: npf.CertClient, Serial: npf.LE64(serial[:]), Subject: c.fp, NotBefore: uint32(now - 3600),
+		NotAfter: uint32(now + clientCertDays*86400), Account: id, Lid: lid}
+	ct.SignPub = c.signPub
+	ct.DhPub = c.key
+	leaf := ct.Sign(s.keys.IssuerSK())
+	return append(append([]byte{}, s.keys.IssuerCertBytes()...), leaf...)
+}
+
+func (s *Server) accountData(c *Conn) obj {
+	d := obj{}
+	s.store.Do(func(st *State) bool {
+		if a := st.Accounts[c.account]; a != nil {
+			d["account_id"] = a.ID
+			d["name"] = a.Name
+			d["email"] = a.Login
+			d["login_methods"] = []string{"password"}
+		}
+		return false
+	})
+	s.sessionInto(c, d)
+	return d
+}
+
+type loginReq struct {
+	Login    string `json:"login"`
+	Password string `json:"password"`
+	SignPub  string `json:"sign_pub"`
+	KeySig   string `json:"key_sig"`
+	Takeover bool   `json:"takeover"`
+}
+
+func (s *Server) onAccountLogin(c *Conn, m *Msg) {
+	var d loginReq
+	if json.Unmarshal(m.Data, &d) != nil || d.Login == "" {
+		c.fail(m, "bad_request", "login")
+		return
+	}
+	sp, err1 := npf.UnB64N(d.SignPub, 32)
+	ks, err2 := npf.UnB64N(d.KeySig, 64)
+	if err1 != nil || err2 != nil || !npf.Verify2(ks, sp, "npf-client-key-v1", c.hash[:]) {
+		c.fail(m, "bad_request", "key_sig")
+		return
+	}
+	if !s.lim.allow("login:"+strings.ToLower(d.Login), loginPerAccount) {
+		c.fail(m, "rate_limited", "credentials")
+		return
+	}
+	var acct *AccountRec
+	s.store.Do(func(st *State) bool {
+		for _, a := range st.Accounts {
+			if strings.EqualFold(a.Login, d.Login) {
+				acct = a
+			}
+		}
+		return false
+	})
+	if acct == nil || !checkPassword(acct.PwHash, d.Password) {
+		c.fail(m, "unauthenticated", "credentials")
+		return
+	}
+	lid := make([]byte, 16)
+	npf.Random(lid)
+	owned := ""
+	s.store.Do(func(st *State) bool {
+		a := st.Accounts[acct.ID]
+		if c.role == "node" {
+			r := st.Nodes[strconv.FormatUint(c.number, 10)]
+			if r != nil && r.Owner != "" && r.Owner != a.ID && !d.Takeover {
+				owned = r.Owner
+				return false
+			}
+			if r != nil {
+				r.Owner, r.OwnerOp = a.ID, npf.B64(lid)
+			}
+		}
+		if a.Terminals == nil {
+			a.Terminals = map[string]string{}
+		}
+		a.Terminals[strconv.FormatUint(c.fp, 10)] = npf.B64(lid)
+		return true
+	})
+	if owned != "" {
+		c.fail(m, "device_owned", "")
+		return
+	}
+	copy(c.signPub[:], sp)
+	c.account, c.lid = acct.ID, lid
+	ev := obj{}
+	s.sessionInto(c, ev)
+	ev["account_cert"] = npf.B64(s.issueClientCert(c, c.account, lid))
+	if c.role == "node" {
+		ev["owner"] = c.account
+		ev["owner_op"] = npf.B64(lid)
+	}
+	c.event("account", ev)
+	c.reply(m, s.accountData(c))
+	s.logf("account %s logged in on %s", acct.ID, s.identityOf(c))
+}
+
+func (s *Server) onAccountGet(c *Conn, m *Msg) {
+	if c.account == "" {
+		c.fail(m, "unauthenticated", "")
+		return
+	}
+	c.reply(m, s.accountData(c))
+}
+
+// a logout settled: the terminal's login lid of account ends; the owners it made go
+func (s *Server) settleLogout(key [32]byte, account, lidB64 string) bool {
+	fp := strconv.FormatUint(npf.FP(key[:]), 10)
+	done := false
+	s.store.Do(func(st *State) bool {
+		a := st.Accounts[account]
+		if a == nil || a.Terminals[fp] != lidB64 {
+			return false
+		}
+		delete(a.Terminals, fp)
+		for _, r := range st.Nodes {
+			if r.Owner == account && r.OwnerOp == lidB64 {
+				r.Owner, r.OwnerOp = "", ""
+				s.dropShares(st, strconv.FormatUint(r.Number, 10))
+			}
+		}
+		done = true
+		return true
+	})
+	return done
+}
+
+func (s *Server) onAccountLogout(c *Conn, m *Msg) {
+	var d struct {
+		Account string `json:"account"`
+		Lid     string `json:"lid"`
+	}
+	json.Unmarshal(m.Data, &d)
+	if d.Account == "" && c.account != "" {
+		d.Account, d.Lid = c.account, npf.B64(c.lid)
+	}
+	s.settleLogout(c.key, d.Account, d.Lid)
+	if c.account != "" && c.account == d.Account {
+		c.account, c.lid = "", nil
+		c.event("account", obj{})
+	}
+	c.reply(m, nil)
+}
+
+// owner_reset: the device forgot its owner; the platform does when it is
+// the one named by that very login (or no operation known)
+func (s *Server) onOwnerReset(c *Conn, m *Msg) {
+	if c.role != "node" {
+		c.fail(m, "forbidden", "")
+		return
+	}
+	var d struct {
+		Account string `json:"account"`
+		Op      string `json:"op"`
+	}
+	if json.Unmarshal(m.Data, &d) != nil || d.Account == "" || d.Account == "0" {
+		c.fail(m, "bad_request", "account")
+		return
+	}
+	s.store.Do(func(st *State) bool {
+		r := st.Nodes[strconv.FormatUint(c.number, 10)]
+		if r == nil || r.Owner != d.Account || (d.Op != "" && r.OwnerOp != "" && d.Op != r.OwnerOp) {
+			return false
+		}
+		r.Owner, r.OwnerOp = "", ""
+		s.dropShares(st, strconv.FormatUint(c.number, 10))
+		s.logf("owner_reset: node %d has no owner now", c.number)
+		return true
+	})
+	c.reply(m, nil)
+}
+
+func (s *Server) onListNames(c *Conn, m *Msg) {
+	var d struct {
+		Accounts []string `json:"accounts"`
+	}
+	json.Unmarshal(m.Data, &d)
+	names := obj{}
+	s.store.Do(func(st *State) bool {
+		r := st.Nodes[strconv.FormatUint(c.number, 10)]
+		for _, id := range d.Accounts {
+			if a := st.Accounts[id]; a != nil && r != nil && r.Owner == id {
+				names[id] = maskLogin(a.Login)
+			}
+		}
+		return false
+	})
+	c.reply(m, obj{"names": names})
+}
+
+func (s *Server) onNodeName(c *Conn, m *Msg) {
+	if c.role != "node" {
+		c.fail(m, "unauthenticated", "")
+		return
+	}
+	var d struct {
+		Name *string `json:"name"`
+	}
+	json.Unmarshal(m.Data, &d)
+	if d.Name != nil && (len(*d.Name) > 128 || strings.ContainsAny(*d.Name, "\n\x00")) {
+		c.fail(m, "bad_request", "name")
+		return
+	}
+	name, host := "", ""
+	s.store.Do(func(st *State) bool {
+		r := st.Nodes[strconv.FormatUint(c.number, 10)]
+		if r == nil {
+			return false
+		}
+		var h struct {
+			Hostname string `json:"hostname"`
+		}
+		json.Unmarshal([]byte(r.Host), &h)
+		host = h.Hostname
+		if d.Name != nil {
+			r.Name = strings.TrimSpace(*d.Name)
+		}
+		name = r.Name
+		return d.Name != nil
+	})
+	c.reply(m, obj{"name": name, "hostname": host})
+}
+
+// onApp: an application's request (npf_request; "app": true). The
+// platform's own requests only; libnpf's signaling types are refused.
+func (s *Server) onApp(c *Conn, m *Msg) {
+	switch m.Type {
+	case "account_login":
+		s.onAccountLogin(c, m)
+	case "account_get":
+		s.onAccountGet(c, m)
+	case "account_logout":
+		s.onAccountLogout(c, m)
+	case "share_resolve":
+		s.onShareResolve(c, m)
+	case "auth_providers":
+		c.reply(m, obj{"providers": []string{}})
+	case "device_list":
+		c.reply(m, obj{"devices": []any{}, "complete": true})
+	case "plan_list":
+		c.reply(m, obj{"plans": []obj{{"level": 0, "name": "free", "monthly_bytes": 0, "relay_kbps": 0, "prices": []any{}}},
+			"level": 0, "pay": false})
+	case "terminal_list":
+		c.reply(m, obj{"ver": 1, "terminals": []any{}})
+	default:
+		c.fail(m, "unsupported_type", "")
+	}
+}
