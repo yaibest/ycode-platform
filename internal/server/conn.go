@@ -69,9 +69,10 @@ type Conn struct {
 	natUDP bool
 
 	pmu     sync.Mutex
-	pending map[string]func(*Msg) // our requests to it, by id
+	pending map[string]func(*Msg) // our requests to it, by id (pmu)
 	seq     int
-	closed  bool
+	pclosed bool // no more requests (pmu)
+	closed  bool // nothing more written (wmu)
 	closeAt *time.Timer
 	since   time.Time
 }
@@ -269,7 +270,7 @@ func (c *Conn) fail(m *Msg, code, why string) {
 // the connection went).
 func (c *Conn) request(typ string, data any, timeout time.Duration, fn func(*Msg)) {
 	c.pmu.Lock()
-	if c.closed {
+	if c.pclosed {
 		c.pmu.Unlock()
 		go fn(nil)
 		return
@@ -399,8 +400,11 @@ func ignore(*Server, *Conn, *Msg) {}
 // the connection went: its calls being set up end, its pending requests
 // learn there is no answer, it leaves the routing tables
 func (s *Server) gone(c *Conn) {
-	c.pmu.Lock()
+	c.wmu.Lock()
 	c.closed = true
+	c.wmu.Unlock()
+	c.pmu.Lock()
+	c.pclosed = true
 	pend := c.pending
 	c.pending = map[string]func(*Msg){}
 	c.pmu.Unlock()

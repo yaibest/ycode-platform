@@ -156,9 +156,12 @@ func (s *Server) onCall(c *Conn, m *Msg) {
 	}
 	num := npf.ParseNumber(d.Callee)
 	callee := (*Conn)(nil)
+	calleeUDP := true
 	if num != 0 {
 		s.mu.Lock()
-		callee = s.nodes[num]
+		if callee = s.nodes[num]; callee != nil {
+			calleeUDP = callee.natUDP
+		}
 		s.mu.Unlock()
 	}
 	if callee == nil || callee == c {
@@ -169,7 +172,7 @@ func (s *Server) onCall(c *Conn, m *Msg) {
 	natA, udpA := natOut(d.Nat)
 	k := &Call{id: id, auth: d.Auth, share: d.Share, a: partyOf(c), b: partyOf(callee), start: time.Now()}
 	k.a.natUDP = udpA
-	k.b.natUDP = callee.natUDP
+	k.b.natUDP = calleeUDP
 	k.rec = CallRecord{CallID: id, Start: nowS(), Caller: k.a.String(), CallerIP: c.ip, CallerApp: k.a.app,
 		Callee: k.b.String(), CalleeIP: callee.ip, Auth: d.Auth, Result: "calling"}
 	s.mu.Lock()
@@ -502,8 +505,10 @@ func (s *Server) onNatReport(c *Conn, m *Msg) {
 		Nat json.RawMessage `json:"nat"`
 	}
 	if json.Unmarshal(m.Data, &d) == nil && len(d.Nat) > 0 {
-		c.nat = d.Nat
-		_, c.natUDP = natOut(d.Nat)
+		_, udp := natOut(d.Nat)
+		s.mu.Lock() // (read by the callers' goroutines)
+		c.nat, c.natUDP = d.Nat, udp
+		s.mu.Unlock()
 	}
 }
 
