@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
+import { useMutation, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+import { Link, useNavigate, useParams } from 'react-router'
 import {
   ActivityIcon, BanIcon, CircleDollarSignIcon, CrownIcon, GaugeIcon, HourglassIcon, MailIcon, MonitorIcon, MoreHorizontalIcon,
   PlusIcon, SearchIcon, ServerIcon, Trash2Icon, UserCheckIcon, UsersIcon, WifiIcon,
@@ -11,7 +11,9 @@ import {
 } from '@/lib/api'
 import { ago, bytes, date, day, duration, kbps } from '@/lib/format'
 import { useI18n } from '@/lib/i18n'
-import { Confirm, CopyField, EmptyState, ErrorAlert, OnlineBadge, PageHeader, Pager, RowsSkeleton, StatCard, UsageBar, useActionToast } from '@/components/common'
+import { Confirm, CopyField, EmptyState, ErrorAlert, OnlineBadge, PageHeader, RowsSkeleton, StatCard, UsageBar, useActionToast } from '@/components/common'
+import { DataTable, Pager, TimeText, Trunc, type Column } from '@/components/data'
+import { useListParams } from '@/lib/list'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -31,20 +33,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 
-function useList(path: string, key: string) {
-  const [sp, setSp] = useSearchParams()
-  const q = sp.get('q') ?? ''
-  const p = Math.max(1, Number(sp.get('p') ?? 1) || 1)
-  const extra = sp.get('status') ?? ''
-  const set = (nq: string, np: number, st = extra) => {
-    const n = new URLSearchParams()
-    if (nq) n.set('q', nq)
-    if (np > 1) n.set('p', String(np))
-    if (st) n.set('status', st)
-    setSp(n)
-  }
-  return { q, p, status: extra, setQ: (v: string) => set(v, 1), setP: (v: number) => set(q, v), setStatus: (v: string) => set(q, 1, v), key: [key, q, p, extra], url: `${path}?q=${encodeURIComponent(q)}&p=${p}${extra ? `&status=${extra}` : ''}` }
-}
+// (lists: lib/list.ts, components/data.tsx)
+const useList = (path: string, key: string, filters: string[] = []) => useListParams(path, key, filters)
 
 function Search({ value, onSearch, placeholder }: { value: string; onSearch: (v: string) => void; placeholder: string }) {
   const [v, setV] = useState(value)
@@ -58,29 +48,21 @@ function Search({ value, onSearch, placeholder }: { value: string; onSearch: (v:
   )
 }
 
+function callColumns(t: (k: string, v?: Record<string, string | number>) => string): Column<Call>[] {
+  return [
+    { key: 'start', header: t('time'), cell: c => <TimeText at={c.start} /> },
+    { key: 'caller', header: t('caller'), cell: c => <><Trunc mono text={c.caller} /><Trunc mono text={c.caller_ip} className="text-muted-foreground" /></> },
+    { key: 'callee', header: t('callee'), cell: c => <><Trunc mono text={c.callee} /><Trunc mono text={c.callee_ip} className="text-muted-foreground" /></> },
+    { key: 'result', header: t('result'), cell: c => <><Badge variant={c.accepted ? 'secondary' : 'destructive'}>{c.result || '—'}</Badge>{c.end_reason && <div className="pt-1 text-xs text-muted-foreground">{c.end_reason}</div>}</> },
+    { key: 'relay', header: t('relay'), mono: true, cell: c => c.relays?.join(' / ') || '—' },
+    { key: 'bytes', header: t('relayed'), mono: true, align: 'right', cell: c => bytes(c.up + c.down) },
+    { key: 'dur', header: t('duration'), mono: true, align: 'right', cell: c => c.end && c.accepted ? duration(c.end - c.accepted) : '—' },
+  ]
+}
+
 function CallsTable({ rows }: { rows: Call[] }) {
   const { t } = useI18n()
-  return (
-    <Table>
-      <TableHeader><TableRow><TableHead>{t('time')}</TableHead><TableHead>{t('caller')}</TableHead><TableHead>{t('callee')}</TableHead><TableHead>{t('result')}</TableHead><TableHead>{t('relay')}</TableHead><TableHead>{t('relayed')}</TableHead><TableHead>{t('duration')}</TableHead></TableRow></TableHeader>
-      <TableBody>
-        {rows.map(c => {
-          const ok = !!c.accepted
-          return (
-            <TableRow key={c.call_id + c.start}>
-              <TableCell>{date(c.start)}</TableCell>
-              <TableCell><div className="font-mono text-xs">{c.caller}</div><div className="font-mono text-xs text-muted-foreground">{c.caller_ip}</div></TableCell>
-              <TableCell><div className="font-mono text-xs">{c.callee}</div><div className="font-mono text-xs text-muted-foreground">{c.callee_ip}</div></TableCell>
-              <TableCell><Badge variant={ok ? 'secondary' : 'destructive'}>{c.result || '—'}</Badge>{c.end_reason && <div className="pt-1 text-xs text-muted-foreground">{c.end_reason}</div>}</TableCell>
-              <TableCell className="font-mono text-xs">{c.relays?.join(' / ') || '—'}</TableCell>
-              <TableCell className="font-mono text-xs">{bytes(c.up + c.down)}</TableCell>
-              <TableCell className="font-mono text-xs">{c.end && c.accepted ? duration(c.end - c.accepted) : '—'}</TableCell>
-            </TableRow>
-          )
-        })}
-      </TableBody>
-    </Table>
-  )
+  return <DataTable columns={callColumns(t)} rows={rows} rowKey={c => c.call_id + c.start} maxH="none" />
 }
 
 // ---- dashboard ----
@@ -120,39 +102,26 @@ export function Dashboard() {
 
 export function Devices() {
   const { t } = useI18n()
+  const nav = useNavigate()
   const l = useList('/admin/devices', 'devices')
-  const r = useQuery({ queryKey: l.key, queryFn: () => get<Page<AdminDevice>>(l.url) })
+  const r = useQuery({ queryKey: l.key, queryFn: () => get<Page<AdminDevice>>(l.url), placeholderData: keepPreviousData })
   return (
     <>
-      <PageHeader eyebrow={t('nav_console')} title={t('devices')} description={t('devices_p')}>{r.data && <Badge variant="secondary">{r.data.total}</Badge>}</PageHeader>
+      <PageHeader eyebrow={t('nav_console')} title={t('devices')} description={t('devices_p')} />
       <Search value={l.q} onSearch={l.setQ} placeholder={t('devices_search')} />
-      <ErrorAlert error={r.error} />
       <Card>
         <CardContent>
-          {r.isPending ? <RowsSkeleton /> : !r.data?.rows.length ? <EmptyState icon={MonitorIcon} title={t('nothing_found')} /> : (
-            <>
-              <Table>
-                <TableHeader><TableRow><TableHead>{t('number')}</TableHead><TableHead>{t('name')}</TableHead><TableHead>{t('owner')}</TableHead><TableHead>{t('status')}</TableHead><TableHead>{t('last_seen')}</TableHead><TableHead>{t('enrolled')}</TableHead></TableRow></TableHeader>
-                <TableBody>
-                  {r.data.rows.map(d => (
-                    <TableRow key={d.number}>
-                      <TableCell><Link className="font-mono text-brand hover:underline" to={`/admin/devices/${d.number}`}>{d.number}</Link></TableCell>
-                      <TableCell className="max-w-[240px] truncate">{d.name || d.host || '—'}</TableCell>
-                      <TableCell>{d.owner_login ? <Link className="hover:underline" to={`/admin/accounts/${d.owner}`}>{d.owner_login}</Link> : <span className="text-muted-foreground">—</span>}</TableCell>
-                      <TableCell className="flex items-center gap-1.5">
-                        <OnlineBadge online={d.online} />
-                        {d.disabled && <Badge variant="destructive">{t('disabled')}</Badge>}
-                        {d.frozen_till > Date.now() / 1000 && <Badge variant="outline">{t('frozen')}</Badge>}
-                      </TableCell>
-                      <TableCell>{ago(d.last_seen, t)}</TableCell>
-                      <TableCell>{day(d.enrolled)}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-              <Pager page={l.p} more={r.data.more} onPage={l.setP} />
-            </>
-          )}
+          <DataTable l={l} rows={r.data?.rows} loading={r.isFetching} error={r.error} retry={() => r.refetch()} rowKey={d => d.number}
+            empty={{ icon: MonitorIcon, title: t('nothing_found') }} onRow={d => nav(`/admin/devices/${d.number}`)}
+            columns={[
+              { key: 'number', header: t('number'), mono: true, cell: d => <span className="text-brand">{d.number}</span> },
+              { key: 'name', header: t('name'), cell: d => <Trunc text={d.name || d.host} /> },
+              { key: 'owner', header: t('owner'), cell: d => d.owner_login ? <Link className="hover:underline" onClick={e => e.stopPropagation()} to={`/admin/accounts/${d.owner}`}>{d.owner_login}</Link> : <span className="text-muted-foreground">—</span> },
+              { key: 'status', header: t('status'), cell: d => <div className="flex items-center gap-1.5"><OnlineBadge online={d.online} />{d.disabled && <Badge variant="destructive">{t('disabled')}</Badge>}{d.frozen_till > Date.now() / 1000 && <Badge variant="outline">{t('frozen')}</Badge>}</div> },
+              { key: 'last_seen', header: t('last_seen'), cell: d => <TimeText at={d.last_seen} /> },
+              { key: 'enrolled', header: t('enrolled'), cell: d => day(d.enrolled) },
+            ]} />
+          {r.data && r.data.total > 0 && <Pager l={l} total={r.data.total} pages={r.data.pages} />}
         </CardContent>
       </Card>
     </>
@@ -269,13 +238,14 @@ function AccountStatus({ a }: { a: AdminAccount }) {
 
 export function Accounts() {
   const { t } = useI18n()
-  const l = useList('/admin/accounts', 'accounts')
-  const r = useQuery({ queryKey: l.key, queryFn: () => get<Page<AdminAccount>>(l.url) })
+  const l = useList('/admin/accounts', 'accounts', ['status'])
+  const nav = useNavigate()
+  const r = useQuery({ queryKey: l.key, queryFn: () => get<Page<AdminAccount>>(l.url), placeholderData: keepPreviousData })
   return (
     <>
       <PageHeader eyebrow={t('nav_console')} title={t('accounts')} description={t('accounts_p')}><NewAccount /></PageHeader>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <Tabs value={l.status || 'all'} onValueChange={v => l.setStatus(v === 'all' ? '' : v)}>
+        <Tabs value={l.f.status || 'all'} onValueChange={v => l.setF('status', v === 'all' ? '' : v)}>
           <TabsList>
             <TabsTrigger value="all">{t('all')}</TabsTrigger>
             <TabsTrigger value="pending">{t('pending')}{(r.data?.pending ?? 0) > 0 && <Badge variant="secondary" className="ml-1">{r.data!.pending}</Badge>}</TabsTrigger>
@@ -289,25 +259,16 @@ export function Accounts() {
       <ErrorAlert error={r.error} />
       <Card>
         <CardContent>
-          {r.isPending ? <RowsSkeleton /> : !r.data?.rows.length ? <EmptyState icon={UsersIcon} title={t('nothing_found')} /> : (
-            <>
-              <Table>
-                <TableHeader><TableRow><TableHead>{t('account')}</TableHead><TableHead>{t('plan')}</TableHead><TableHead>{t('state')}</TableHead><TableHead>{t('computers')}</TableHead><TableHead>{t('created')}</TableHead></TableRow></TableHeader>
-                <TableBody>
-                  {r.data.rows.map(a => (
-                    <TableRow key={a.id}>
-                      <TableCell><Link className="font-medium text-brand hover:underline" to={`/admin/accounts/${a.id}`}>{a.login}</Link><div className="text-xs text-muted-foreground">{a.name}{a.email ? ` · ${a.email}` : ''}</div></TableCell>
-                      <TableCell><Badge variant={a.level > 0 ? 'default' : 'secondary'}>{a.plan}</Badge>{a.level_until > 0 && <div className="pt-1 text-xs text-muted-foreground">{t('until', { d: day(a.level_until) })}</div>}</TableCell>
-                      <TableCell><AccountStatus a={a} /></TableCell>
-                      <TableCell className="font-mono">{a.devices}</TableCell>
-                      <TableCell>{day(a.created)}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-              <Pager page={l.p} more={r.data.more} onPage={l.setP} />
-            </>
-          )}
+          <DataTable l={l} rows={r.data?.rows} loading={r.isFetching} error={r.error} retry={() => r.refetch()} rowKey={a => a.id}
+            empty={{ icon: UsersIcon, title: t('nothing_found') }} onRow={a => nav(`/admin/accounts/${a.id}`)}
+            columns={[
+              { key: 'login', header: t('account'), cell: a => <><span className="font-medium text-brand">{a.login}</span><Trunc text={[a.name, a.email].filter(Boolean).join(' · ')} className="text-xs text-muted-foreground" /></> },
+              { key: 'plan', header: t('plan'), cell: a => <><Badge variant={a.level > 0 ? 'default' : 'secondary'}>{a.plan}</Badge>{a.level_until > 0 && <div className="pt-1 text-xs text-muted-foreground">{t('until', { d: day(a.level_until) })}</div>}</> },
+              { key: 'state', header: t('state'), cell: a => <AccountStatus a={a} /> },
+              { key: 'devices', header: t('computers'), mono: true, align: 'right', cell: a => a.devices },
+              { key: 'created', header: t('created'), cell: a => <TimeText at={a.created} /> },
+            ]} />
+          {r.data && r.data.total > 0 && <Pager l={l} total={r.data.total} pages={r.data.pages} />}
         </CardContent>
       </Card>
     </>
@@ -728,46 +689,46 @@ export function Servers() {
 export function Calls() {
   const { t } = useI18n()
   const l = useList('/admin/calls', 'calls')
-  const r = useQuery({ queryKey: l.key, queryFn: () => get<Page<Call>>(l.url) })
+  const r = useQuery({ queryKey: l.key, queryFn: () => get<Page<Call>>(l.url), placeholderData: keepPreviousData })
   return (
     <>
       <PageHeader eyebrow={t('nav_console')} title={t('calls')} description={t('calls_p')} />
       <Search value={l.q} onSearch={l.setQ} placeholder={t('calls_search')} />
       <ErrorAlert error={r.error} />
-      <Card><CardContent>{r.isPending ? <RowsSkeleton /> : !r.data?.rows.length ? <EmptyState icon={ActivityIcon} title={t('no_calls')} /> : <><CallsTable rows={r.data.rows} /><Pager page={l.p} more={r.data.more} onPage={l.setP} /></>}</CardContent></Card>
+      <Card><CardContent>
+        <DataTable l={l} rows={r.data?.rows} loading={r.isFetching} error={r.error} retry={() => r.refetch()} rowKey={c => c.call_id + c.start}
+          empty={{ icon: ActivityIcon, title: t('no_calls') }} columns={callColumns(t)} />
+        {r.data && r.data.total > 0 && <Pager l={l} total={r.data.total} pages={r.data.pages} />}
+      </CardContent></Card>
     </>
   )
 }
 
 export function AuditPage() {
   const { t } = useI18n()
-  const [p, setP] = useState(1)
-  const r = useQuery({ queryKey: ['audit'], queryFn: () => get<{ rows: Audit[] }>('/admin/audit') })
-  const rows = r.data?.rows ?? []
+  const l = useList('/admin/audit', 'audit')
+  const r = useQuery({ queryKey: l.key, queryFn: () => get<Page<Audit>>(l.url), placeholderData: keepPreviousData })
   return (
     <>
       <PageHeader eyebrow={t('nav_console')} title={t('audit')} description={t('audit_p')} />
-      <ErrorAlert error={r.error} />
+      <Search value={l.q} onSearch={l.setQ} placeholder={t('audit_search')} />
       <Card>
         <CardContent>
-          {r.isPending ? <RowsSkeleton /> : !rows.length ? <EmptyState icon={ActivityIcon} title={t('no_audit')} /> : (
-            <>
-              <Table>
-                <TableHeader><TableRow><TableHead>{t('time')}</TableHead><TableHead>{t('who')}</TableHead><TableHead>{t('what')}</TableHead><TableHead>{t('target')}</TableHead><TableHead>{t('ip')}</TableHead></TableRow></TableHeader>
-                <TableBody>{rows.slice((p - 1) * 50, p * 50).map((a, i) => (
-                  <TableRow key={a.at + a.what + i}><TableCell>{date(a.at)}</TableCell><TableCell>{a.who_login || a.who}</TableCell><TableCell><Badge variant="outline" className="font-mono">{a.what}</Badge></TableCell><TableCell className="font-mono text-xs">{a.target || '—'}</TableCell><TableCell className="font-mono text-xs text-muted-foreground">{a.ip}</TableCell></TableRow>
-                ))}</TableBody>
-              </Table>
-              <Pager page={p} more={rows.length > p * 50} onPage={setP} />
-            </>
-          )}
+          <DataTable l={l} rows={r.data?.rows} loading={r.isFetching} error={r.error} retry={() => r.refetch()} rowKey={a => a.at + a.what + a.target + a.who}
+            empty={{ icon: ActivityIcon, title: t('no_audit') }}
+            columns={[
+              { key: 'at', header: t('time'), cell: a => <TimeText at={a.at} /> },
+              { key: 'who', header: t('who'), cell: a => a.who_login || a.who },
+              { key: 'what', header: t('what'), cell: a => <Badge variant="outline" className="font-mono">{a.what}</Badge> },
+              { key: 'target', header: t('target'), cell: a => <Trunc mono text={a.target} /> },
+              { key: 'ip', header: t('ip'), mono: true, cell: a => <span className="text-muted-foreground">{a.ip}</span> },
+            ]} />
+          {r.data && r.data.total > 0 && <Pager l={l} total={r.data.total} pages={r.data.pages} />}
         </CardContent>
       </Card>
     </>
   )
 }
-
-// ---- settings: registration, mail, the platform ----
 
 export function RegistrationSettings() {
   const { t } = useI18n()

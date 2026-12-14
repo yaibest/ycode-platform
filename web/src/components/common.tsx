@@ -11,7 +11,6 @@ import {
   AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
@@ -169,18 +168,6 @@ export function UsageBar({ used, quota }: { used: number; quota: number }) {
         <span className="text-muted-foreground">{quota > 0 ? `${t('of')} ${bytes(quota)}` : t('unlimited')}</span>
       </div>
       {quota > 0 && <Progress value={pct} className={cn(pct >= 100 ? '[&>*]:bg-destructive' : pct >= 80 ? '[&>*]:bg-warning' : '[&>*]:bg-brand')} aria-label={t('usage')} />}
-    </div>
-  )
-}
-
-export function Pager({ page, more, onPage }: { page: number; more: boolean; onPage: (p: number) => void }) {
-  const { t } = useI18n()
-  if (page <= 1 && !more) return null
-  return (
-    <div className="flex items-center justify-between gap-2 pt-2">
-      <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => onPage(page - 1)}>{t('prev')}</Button>
-      <span className="font-mono text-xs text-muted-foreground">{page}</span>
-      <Button variant="outline" size="sm" disabled={!more} onClick={() => onPage(page + 1)}>{t('next')}</Button>
     </div>
   )
 }

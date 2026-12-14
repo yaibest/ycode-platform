@@ -4,6 +4,7 @@ import { setApiLang } from './api'
 // The pages' text in English and Chinese. The API answers errors as keys (err_*), translated here too.
 const en = {
   // common
+  audit_search: 'Who, what, target or address', pages: 'Pages', total_rows: '{n} in all', page_no: 'Page', jump_to: 'Go', page_size: 'Rows a page', per_page: '{n} a page', retry: 'Retry', 
   copy: 'Copy', copied: 'Copied', save: 'Save', cancel: 'Cancel', confirm: 'Confirm', create: 'Create', edit: 'Edit', delete: 'Delete',
   more: 'More', prev: 'Previous', next: 'Next', yes: 'Yes', no: 'No', none: 'None', all: 'All', now: 'now', of: 'of', unlimited: 'Unlimited',
   loading_failed: 'This could not be loaded', nothing_found: 'Nothing found', view_all: 'View all', back_home: 'Back home', back_login: 'Back to log in',
@@ -160,6 +161,7 @@ const en = {
 type Key = keyof typeof en
 
 const zh: Record<Key, string> = {
+  audit_search: '谁、做了什么、对象或地址', pages: '分页', total_rows: '共 {n} 条', page_no: '页码', jump_to: '跳转', page_size: '每页条数', per_page: '每页 {n} 条', retry: '重试', 
   copy: '复制', copied: '已复制', save: '保存', cancel: '取消', confirm: '确定', create: '创建', edit: '编辑', delete: '删除',
   more: '更多', prev: '上一页', next: '下一页', yes: '是', no: '否', none: '无', all: '全部', now: '现在', of: '共', unlimited: '不限',
   loading_failed: '没能加载', nothing_found: '没有找到', view_all: '查看全部', back_home: '回到首页', back_login: '回到登录',

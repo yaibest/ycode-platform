@@ -249,3 +249,42 @@ func TestWebApp(t *testing.T) {
 	}
 	r.Body.Close()
 }
+
+// TestPaged: a list's page by ?p= and ?n= (20, 50, 100; else 20), the total and the page count; past the end: the
+// last page; a sort key only from those the list knows
+func TestPaged(t *testing.T) {
+	all := make([]int, 45)
+	for i := range all {
+		all[i] = i
+	}
+	get := func(qs string) obj {
+		r, _ := http.NewRequest("GET", "/x?"+qs, nil)
+		return paged(&req{r: r}, all, obj{"extra": 1})
+	}
+	o := get("")
+	if o["size"] != 20 || o["total"] != 45 || o["pages"] != 3 || o["page"] != 1 || len(o["rows"].([]int)) != 20 || o["more"] != true || o["extra"] != 1 {
+		t.Fatalf("default %v", o)
+	}
+	if o := get("p=3&n=20"); len(o["rows"].([]int)) != 5 || o["rows"].([]int)[0] != 40 || o["more"] != false {
+		t.Fatalf("last page %v", o)
+	}
+	if o := get("p=9&n=50"); o["page"] != 1 || o["size"] != 50 || len(o["rows"].([]int)) != 45 {
+		t.Fatalf("past the end %v", o)
+	}
+	if o := get("n=7"); o["size"] != 20 {
+		t.Fatalf("an odd size %v", o)
+	}
+	if o := paged(&req{r: httptestReq("")}, []int{}, nil); o["pages"] != 1 || len(o["rows"].([]int)) != 0 {
+		t.Fatalf("empty %v", o)
+	}
+	r, _ := http.NewRequest("GET", "/x?sort=-created", nil)
+	if k, desc := sortOf(&req{r: r}, "name", "name", "created"); k != "created" || !desc {
+		t.Fatalf("sort %s %v", k, desc)
+	}
+	r, _ = http.NewRequest("GET", "/x?sort=evil", nil)
+	if k, desc := sortOf(&req{r: r}, "-created", "name", "created"); k != "created" || !desc {
+		t.Fatalf("an unknown sort key %s %v", k, desc)
+	}
+}
+
+func httptestReq(qs string) *http.Request { r, _ := http.NewRequest("GET", "/x?"+qs, nil); return r }

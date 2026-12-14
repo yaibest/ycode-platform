@@ -12,7 +12,13 @@ import (
 // The console's API (/api/admin): an account with Admin, logged in within
 // adminFresh. Every change is written to audit.jsonl.
 
-const pageSize = 50
+// Lists (docs/web.md "lists"): paged on the server, never all at once. ?p= the page (1...), ?n= its size (20, 50 or
+// 100: anything else is 20), ?sort= a key the list knows ("-" before it: descending). The answer: rows, page, size,
+// total, pages, more.
+const (
+	pageSizeDef = 20
+	pageSizeMax = 100
+)
 
 func (w *web) did(q *req, what, target string) { w.s.audit(q.acct.ID, what, target, q.ip()) }
 
@@ -24,17 +30,52 @@ func pageOf(q *req) int {
 	return p
 }
 
-// paging: the slice's page p (never nil), and whether there are more
-func paging[T any](all []T, p int) ([]T, bool) {
-	from := (p - 1) * pageSize
-	if from >= len(all) {
-		return []T{}, false
+func sizeOf(q *req) int {
+	switch n, _ := strconv.Atoi(q.r.URL.Query().Get("n")); n {
+	case 20, 50, 100:
+		return n
 	}
-	to := from + pageSize
-	if to > len(all) {
-		to = len(all)
+	return pageSizeDef
+}
+
+// sortOf: the sort key asked for when it is one of keys (else def), and whether descending
+func sortOf(q *req, def string, keys ...string) (string, bool) {
+	s := q.r.URL.Query().Get("sort")
+	desc := strings.HasPrefix(s, "-")
+	s = strings.TrimPrefix(s, "-")
+	for _, k := range keys {
+		if s == k {
+			return s, desc
+		}
 	}
-	return all[from:to], to < len(all)
+	return strings.TrimPrefix(def, "-"), strings.HasPrefix(def, "-")
+}
+
+// paged: the list's page as the answer (the page past the end: the last one)
+func paged[T any](q *req, all []T, extra obj) obj {
+	n := sizeOf(q)
+	if n > pageSizeMax {
+		n = pageSizeMax
+	}
+	pages := (len(all) + n - 1) / n
+	if pages < 1 {
+		pages = 1
+	}
+	p := pageOf(q)
+	if p > pages {
+		p = pages
+	}
+	from := (p - 1) * n
+	to := min(from+n, len(all))
+	rows := all[from:to]
+	if rows == nil {
+		rows = []T{}
+	}
+	out := obj{"rows": rows, "page": p, "size": n, "total": len(all), "pages": pages, "more": to < len(all)}
+	for k, v := range extra {
+		out[k] = v
+	}
+	return out
 }
 
 func (w *web) adminStats(q *req) { q.ok(w.s.stats()) }
@@ -48,9 +89,7 @@ func (w *web) adminCalls(q *req) {
 	if n, _ := strconv.Atoi(q.r.URL.Query().Get("limit")); n > 0 && n < len(all) {
 		all = all[:n]
 	}
-	p := pageOf(q)
-	rows, more := paging(all, p)
-	q.ok(obj{"rows": rows, "page": p, "more": more})
+	q.ok(paged(q, all, nil))
 }
 
 // ---- devices ----
@@ -96,12 +135,12 @@ func (w *web) adminDevices(q *req) {
 		}
 		return false
 	})
-	p := pageOf(q)
-	rows, more := paging(all, p)
+	res := paged(q, all, nil)
+	rows := res["rows"].([]adminDev)
 	for i := range rows {
 		_, rows[i].Online = w.s.onlineNode(rows[i].Number)
 	}
-	q.ok(obj{"rows": rows, "page": p, "more": more, "total": len(all)})
+	q.ok(res)
 }
 
 func (w *web) adminDevice(q *req) {
@@ -222,8 +261,6 @@ func (w *web) adminAccounts(q *req) {
 		return false
 	})
 	sort.Slice(all, func(i, j int) bool { return all[i].Created > all[j].Created })
-	p := pageOf(q)
-	rows, more := paging(all, p)
 	pending := 0
 	w.s.store.Do(func(st *State) bool {
 		for _, a := range st.Accounts {
@@ -233,7 +270,7 @@ func (w *web) adminAccounts(q *req) {
 		}
 		return false
 	})
-	q.ok(obj{"rows": rows, "page": p, "more": more, "total": len(all), "pending": pending})
+	q.ok(paged(q, all, obj{"pending": pending}))
 }
 
 func (w *web) adminAccountNew(q *req) {
@@ -481,8 +518,13 @@ type auditRow struct {
 	WhoLogin string `json:"who_login"`
 }
 
+// adminAudit: the audit log's recent part (the file's tail: auditMax at most), newest first, ?q= in who, what or
+// target, paged
+const auditMax = 5000
+
 func (w *web) adminAudit(q *req) {
-	recs := w.s.recentAudit(500)
+	f := strings.ToLower(strings.TrimSpace(q.r.URL.Query().Get("q")))
+	recs := w.s.recentAudit(auditMax)
 	rows := make([]auditRow, 0, len(recs))
 	w.s.store.Do(func(st *State) bool {
 		for _, r := range recs {
@@ -490,9 +532,12 @@ func (w *web) adminAudit(q *req) {
 			if a := st.Accounts[r.Who]; a != nil {
 				x.WhoLogin = a.Login
 			}
+			if f != "" && !strings.Contains(strings.ToLower(x.WhoLogin+" "+r.What+" "+r.Target+" "+r.IP), f) {
+				continue
+			}
 			rows = append(rows, x)
 		}
 		return false
 	})
-	q.ok(obj{"rows": rows})
+	q.ok(paged(q, rows, nil))
 }
