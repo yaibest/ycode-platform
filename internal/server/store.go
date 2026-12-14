@@ -238,6 +238,7 @@ type CallRecord struct {
 	CalleeIP  string   `json:"callee_ip"`
 	Auth      string   `json:"auth"`
 	Relays    []string `json:"relays,omitempty"`
+	Node      string   `json:"node,omitempty"`    // the relay node its relays were made on ("" this server's own)
 	BillTo    string   `json:"bill_to,omitempty"` // the account its relayed bytes count on
 	Up        int64    `json:"up"`
 	Down      int64    `json:"down"`

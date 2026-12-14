@@ -198,6 +198,9 @@ func (s *Server) onCall(c *Conn, m *Msg) {
 		k.alloc[0], k.alloc[1] = s.relay.allocPair(k, k.a.natUDP, k.b.natUDP)
 		s.relay.setTerms(terms, k.alloc[0], k.alloc[1])
 		k.rec.Relays = append(k.rec.Relays, k.alloc[0].mode+"/"+k.alloc[1].mode)
+		if k.alloc[0] != nil && k.alloc[0].node != nil {
+			k.rec.Node = k.alloc[0].node.id
+		}
 		k.rec.BillTo = terms.billTo
 	}
 	rep := obj{}

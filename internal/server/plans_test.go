@@ -420,7 +420,10 @@ func TestLink(t *testing.T) {
 	if st != 200 || len(dev) < 40 || len(ucode) != 9 || !strings.HasSuffix(out["url"].(string), "/app/link?code="+ucode) {
 		t.Fatalf("start: %d %v", st, out)
 	}
-	poll := func(code string) map[string]any { _, o := host.do("POST", "/api/link/poll", obj{"device_code": code}, nil); return o }
+	poll := func(code string) map[string]any {
+		_, o := host.do("POST", "/api/link/poll", obj{"device_code": code}, nil)
+		return o
+	}
 	if s := poll(dev)["status"]; s != "pending" {
 		t.Fatalf("first poll %v", s)
 	}
