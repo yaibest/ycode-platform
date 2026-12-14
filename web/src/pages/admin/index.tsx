@@ -611,7 +611,7 @@ export function Plans() {
   const { t, lang } = useI18n()
   const qc = useQueryClient()
   const act = useActionToast()
-  const r = useQuery({ queryKey: ['admin-plans'], queryFn: () => get<{ plans: Plan[] }>('/admin/plans') })
+  const r = useQuery({ queryKey: ['admin-plans'], queryFn: () => get<{ plans: Plan[]; default_level?: number }>('/admin/plans') })
   const refresh = () => qc.invalidateQueries({ queryKey: ['admin-plans'] })
   return (
     <>
@@ -624,7 +624,7 @@ export function Plans() {
           {r.data?.plans.map(p => (
             <Card key={p.level}>
               <CardHeader>
-                <CardDescription className="flex items-center gap-2"><span className="cap">{t('level')} {p.level}</span>{(p.scope ?? (p.public ? 'public' : 'internal')) !== 'public' && <Badge variant="outline">{t(`scope_${p.scope ?? 'internal'}`)}</Badge>}{p.off && <Badge variant="destructive">{t('off')}</Badge>}</CardDescription>
+                <CardDescription className="flex items-center gap-2"><span className="cap">{t('level')} {p.level}</span>{(p.scope ?? (p.public ? 'public' : 'internal')) !== 'public' && <Badge variant="outline">{t(`scope_${p.scope ?? 'internal'}`)}</Badge>}{p.off && <Badge variant="destructive">{t('off')}</Badge>}{p.level === r.data?.default_level && <Badge variant="secondary">{t('signup_default')}</Badge>}</CardDescription>
                 <CardTitle className="text-lg">{p.name}</CardTitle>
                 {p.desc && <CardDescription>{p.desc}</CardDescription>}
                 <CardAction><Badge variant="secondary"><UsersIcon data-icon="inline-start" />{p.accounts ?? 0}</Badge></CardAction>
@@ -1061,7 +1061,7 @@ export function RegistrationSettings() {
                 <FieldLabel>{t('default_plan')}</FieldLabel>
                 <Select value={s.default_level} onValueChange={v => setS({ ...s, default_level: v })}>
                   <SelectTrigger className="w-full max-w-xs"><SelectValue /></SelectTrigger>
-                  <SelectContent><SelectGroup>{(plans.data?.plans ?? []).map(p => <SelectItem key={p.level} value={String(p.level)}>{p.name}</SelectItem>)}</SelectGroup></SelectContent>
+                  <SelectContent><SelectGroup>{(plans.data?.plans ?? []).filter(p => !p.off).map(p => <SelectItem key={p.level} value={String(p.level)}>{p.name}</SelectItem>)}</SelectGroup></SelectContent>
                 </Select>
                 <FieldDescription>{t('default_plan_p')}</FieldDescription>
               </Field>

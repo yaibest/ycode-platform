@@ -287,7 +287,7 @@ func (w *web) adminPlans(q *req) {
 		return false
 	})
 	sort.Slice(out, func(i, j int) bool { return out[i].Level < out[j].Level })
-	q.ok(obj{"plans": out})
+	q.ok(obj{"plans": out, "default_level": w.s.settings().DefaultLevel})
 }
 
 func (w *web) adminPlanSave(q *req) {
@@ -318,6 +318,10 @@ func (w *web) adminPlanSave(q *req) {
 		p.Off = false // (the free level is always there)
 		p.Prices = nil
 	}
+	if p.Off && p.Level != 0 && p.Level == w.s.settings().DefaultLevel {
+		q.fail(http.StatusConflict, "err_plan_default") // (new accounts get it: it cannot be off)
+		return
+	}
 	var missing []string
 	w.s.store.Do(func(st *State) bool {
 		missing = planScopeSave(st, &p, d.ForLogins)
@@ -336,6 +340,10 @@ func (w *web) adminPlanDelete(q *req) {
 	n, _ := strconv.Atoi(level)
 	if n == 0 {
 		q.fail(http.StatusConflict, "err_free_plan")
+		return
+	}
+	if n == w.s.settings().DefaultLevel {
+		q.fail(http.StatusConflict, "err_plan_default") // (new accounts get it: set another first)
 		return
 	}
 	busy, ok := false, false
@@ -473,7 +481,7 @@ func (w *web) adminSignupSettings(q *req) {
 			bad = "err_mail_off"
 			return false
 		}
-		if d.DefaultLevel != 0 && st.Plans[strconv.Itoa(d.DefaultLevel)] == nil {
+		if d.DefaultLevel != 0 && (st.Plans[strconv.Itoa(d.DefaultLevel)] == nil || st.Plans[strconv.Itoa(d.DefaultLevel)].Off) {
 			bad = "err_no_plan"
 			return false
 		}

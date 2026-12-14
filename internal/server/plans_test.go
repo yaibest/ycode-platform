@@ -865,3 +865,29 @@ func TestGroups(t *testing.T) {
 	})
 	_ = bob
 }
+
+// TestDefaultPlan: the plan new accounts get cannot be deleted or switched off; the console says which it is
+func TestDefaultPlan(t *testing.T) {
+	p := newPlat(t, nil)
+	AddAccount(p.dir, "admin", "", "adminpass1", true)
+	a := p.web()
+	a.login("admin", "adminpass1")
+	a.do("POST", "/api/admin/plans", obj{"level": 2, "name": "Starter", "public": true}, nil)
+	if st, _ := a.do("POST", "/api/admin/settings/signup", obj{"signup": "open", "default_level": 2}, nil); st != 200 {
+		t.Fatalf("default: %d", st)
+	}
+	_, out := a.do("GET", "/api/admin/plans", nil, nil)
+	if out["default_level"] != float64(2) {
+		t.Fatalf("console: %v", out["default_level"])
+	}
+	if st, out := a.do("POST", "/api/admin/plans/2/delete", obj{}, nil); st != 409 || errKey(out) != "err_plan_default" {
+		t.Fatalf("delete the default: %d %v", st, out)
+	}
+	if st, out := a.do("POST", "/api/admin/plans", obj{"level": 2, "name": "Starter", "public": true, "off": true}, nil); st != 409 || errKey(out) != "err_plan_default" {
+		t.Fatalf("switch the default off: %d %v", st, out)
+	}
+	a.do("POST", "/api/admin/plans", obj{"level": 3, "name": "Old", "off": true}, nil)
+	if st, _ := a.do("POST", "/api/admin/settings/signup", obj{"signup": "open", "default_level": 3}, nil); st == 200 {
+		t.Fatal("an off plan made the default")
+	}
+}
