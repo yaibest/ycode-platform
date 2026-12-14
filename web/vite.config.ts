@@ -8,6 +8,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   build: { outDir: 'dist', emptyOutDir: true, assetsDir: 'assets', sourcemap: false },
   server: {
-    proxy: { '/api': { target: process.env.PLATFORM ?? 'https://127.0.0.1:8443', changeOrigin: true, secure: false } },
+    // (the Host kept: the platform's same-site check compares it with the page's Origin)
+    proxy: { '/api': { target: process.env.PLATFORM ?? 'https://127.0.0.1:8443', changeOrigin: false, secure: false } },
   },
 })
