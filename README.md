@@ -177,9 +177,10 @@ by the app request `relay_nodes`, probes them and reports with `probe_report`;
 `GET /api/nodes` and the users' "Relay nodes" page show the nodes and what each
 of their computers measured.
 
-**The relay node choice**: an account chooses one (`relay_pref`: the web page's
-`POST /api/account/relay`, or a computer of the account's app request
-`relay_pref_set`; who, when and the one before are kept). Its calls' relays go
+**The relay node choice**: an account chooses one (`relay_pref`), only from a
+computer of the account (its app request `relay_pref_set`, over its authenticated
+signaling; the web page shows it and cannot change it); who, when and the one
+before are kept. Its calls' relays go
 there when it can take them, else to the automatic one (the nearest by what the
 called computer measured, then the one with the most room), the choice then shown
 as `fallback`. Every computer of the account follows from its next call; calls

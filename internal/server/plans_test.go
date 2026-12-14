@@ -608,11 +608,22 @@ func TestRelayPref(t *testing.T) {
 	})
 	u := p.web()
 	u.login("owner", "password1")
-	if st, out := u.do("POST", "/api/account/relay", obj{"node": ids[2]}, nil); st != 409 || errKey(out) != "err_not_in_plan" {
-		t.Fatalf("a gold node on a free plan: %d %v", st, out)
+	// the web page cannot change it: only a computer of the account
+	if st, _ := u.do("POST", "/api/account/relay", obj{"node": ids[1]}, nil); st == 200 {
+		t.Fatal("the web page changed the relay choice")
 	}
-	if st, _ := u.do("POST", "/api/account/relay", obj{"node": ids[1]}, nil); st != 200 {
-		t.Fatalf("choose: %d", st)
+	id := npf.NewIdentity()
+	c := p.dial(id)
+	num := dataOf(p.enroll(c, enrollOpts{serial: "hw-p", hw: []string{"board", "disk", "mac"}}))["number"].(string)
+	p.login(c, num, nil)
+	c.reply(c.reqApp("account_login", obj{"login": "owner", "password": "password1", "sign_pub": npf.B64(id.SignPub[:]),
+		"key_sig": npf.B64(npf.Sign2(id.SignSK, "npf-client-key-v1", c.hash[:]))}, true), nil)
+	set := func(node string) *Msg { return c.reply(c.reqApp("relay_pref_set", obj{"node": node}, true), nil) }
+	if r := set(ids[2]); r.Status == "ok" {
+		t.Fatalf("a gold node on a free plan: %+v", r)
+	}
+	if r := set(ids[1]); r.Status != "ok" {
+		t.Fatalf("choose: %+v", r)
 	}
 	sel := &nodeSel{tiers: []string{"standard"}, pref: ids[1]}
 	if n := p.s.relay.pick(sel); n == nil || n.id != ids[1] || sel.missed {
@@ -623,14 +634,8 @@ func TestRelayPref(t *testing.T) {
 	if n := p.s.relay.pick(sel); n == nil || n.id != ids[0] {
 		t.Fatal("automatic: not the nearest")
 	}
-	// a computer of the account changes it (back to automatic), and is named
-	id := npf.NewIdentity()
-	c := p.dial(id)
-	num := dataOf(p.enroll(c, enrollOpts{serial: "hw-p", hw: []string{"board", "disk", "mac"}}))["number"].(string)
-	p.login(c, num, nil)
-	c.reply(c.reqApp("account_login", obj{"login": "owner", "password": "password1", "sign_pub": npf.B64(id.SignPub[:]),
-		"key_sig": npf.B64(npf.Sign2(id.SignSK, "npf-client-key-v1", c.hash[:]))}, true), nil)
-	r := c.reply(c.reqApp("relay_pref_set", obj{"node": ""}, true), nil)
+	// back to automatic, the one before and who did it kept
+	r := set("")
 	var pv struct{ Pref, PrefPrev, PrefBy string }
 	json.Unmarshal(r.Data, &struct {
 		Pref     *string `json:"pref"`
@@ -641,7 +646,7 @@ func TestRelayPref(t *testing.T) {
 		t.Fatalf("set by a computer: %+v %+v", r, pv)
 	}
 	// the chosen node gone: passed over, shown as fallback, kept
-	u.do("POST", "/api/account/relay", obj{"node": ids[1]}, nil)
+	set(ids[1])
 	stops[1]()
 	for deadline := time.Now().Add(5 * time.Second); p.s.relay.nodesOnline() > 2 && time.Now().Before(deadline); {
 		time.Sleep(50 * time.Millisecond)
@@ -650,7 +655,7 @@ func TestRelayPref(t *testing.T) {
 	p.s.relay.pick(sel)
 	p.s.prefMissed(uid, sel.missed)
 	_, out := u.do("GET", "/api/nodes", nil, nil)
-	if !sel.missed || out["pref"] != ids[1] || out["pref_state"] != "fallback" || out["pref_by"] != "web" {
+	if !sel.missed || out["pref"] != ids[1] || out["pref_state"] != "fallback" || out["pref_by"] != "computer "+num {
 		t.Fatalf("fallback: %v %v", sel.missed, out)
 	}
 }

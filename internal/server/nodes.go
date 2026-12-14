@@ -356,8 +356,8 @@ func normTiers(ts []string) []string {
 
 // ---- the choice: an account's relay node (ycode platform.md "切换节点"; docs/design "其他客户端自动跟随") ----
 // Kept on the platform, so every computer of the account follows it from the next call on (the platform picks the
-// relays). Who may change it: the account's web session (CSRF, same site) or one of its computers (app request
-// relay_pref_set, over that computer's authenticated signaling). The others see who changed it and when (relay_nodes,
+// relays). Who may change it: only a computer of the account (app request relay_pref_set, over its authenticated
+// signaling): the web page shows it and cannot change it (a stolen web session must not redirect the account). The others see who changed it and when (relay_nodes,
 // GET /api/nodes), and can undo it (the previous choice is kept). A choice that cannot take a call (offline, full,
 // no longer in the plan) is passed over for the automatic one and shown as such (pref_state fallback); it is kept.
 
@@ -471,22 +471,4 @@ func (s *Server) onRelayPrefSet(c *Conn, m *Msg) {
 		return
 	}
 	s.onRelayNodes(c, m)
-}
-
-// POST /api/account/relay {node}
-func (w *web) userRelayPref(q *req) {
-	var d struct {
-		Node string `json:"node"`
-	}
-	if !q.body(&d) {
-		return
-	}
-	switch err := w.s.setRelayPref(q.acct.ID, clipText(d.Node, 40), "web"); err {
-	case nil:
-		q.ok(obj{"ok": true})
-	case errPrefPlan:
-		q.fail(http.StatusConflict, "err_not_in_plan")
-	default:
-		q.fail(http.StatusNotFound, "err_not_found")
-	}
 }

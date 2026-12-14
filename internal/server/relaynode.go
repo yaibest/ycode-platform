@@ -439,7 +439,6 @@ func (w *web) nodeRoutes(h func(string, func(*req))) {
 	h("POST /api/admin/nodes/{id}/edit", w.admin(w.adminNodeEdit))
 	h("POST /api/admin/nodes/{id}/{op}", w.admin(w.adminNodeOp))
 	h("GET /api/nodes", w.user(w.userNodes))
-	h("POST /api/account/relay", w.user(w.userRelayPref))
 }
 
 func (w *web) adminNodes(q *req) {
