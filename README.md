@@ -168,6 +168,15 @@ every change carries a CSRF value and a same-site Origin; the console wants a
 login from the last 12 hours; logins are rate limited; every console change
 goes to `audit.jsonl`.
 
+**Relay nodes by plan**: a node has a tier (default `standard`) and a plan names
+the tiers it includes (none: all); a call's relays go only to the tiers of the
+plan of the account it is billed to. Every relay (this server's and the nodes')
+answers a UDP probe on its relay port (16 bytes `YCPROBE1`+nonce, answered with
+`YCPROBR`|load|nonce, never bigger, 20 a second per address); a host gets the list
+by the app request `relay_nodes`, probes them and reports with `probe_report`;
+`GET /api/nodes` and the users' "Relay nodes" page show the nodes and what each
+of their computers measured.
+
 **Relay servers**: the console adds one and shows a join token; on that
 machine `ycode-platform relay --join TOKEN --control wss://PLATFORM/node`
 connects back (a challenge, then every message sealed with XChaCha20-Poly1305
