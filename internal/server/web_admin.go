@@ -175,24 +175,31 @@ func (w *web) adminDeviceOp(q *req) {
 // ---- accounts ----
 
 type adminAcct struct {
-	ID        string `json:"id"`
-	Login     string `json:"login"`
-	Name      string `json:"name"`
-	Email     string `json:"email"`
-	Created   int64  `json:"created"`
-	Admin     bool   `json:"admin"`
-	Disabled  string `json:"disabled"`
-	Devices   int    `json:"devices"`
-	Terminals int    `json:"terminals"`
+	ID         string `json:"id"`
+	Login      string `json:"login"`
+	Name       string `json:"name"`
+	Email      string `json:"email"`
+	Created    int64  `json:"created"`
+	Admin      bool   `json:"admin"`
+	Disabled   string `json:"disabled"`
+	Verified   bool   `json:"verified"`
+	Pending    bool   `json:"pending"`
+	Level      int    `json:"level"`
+	PlanName   string `json:"plan"`
+	LevelUntil int64  `json:"level_until"`
+	Devices    int    `json:"devices"`
+	Terminals  int    `json:"terminals"`
 }
 
-func acctOf(a *AccountRec, devices int) adminAcct {
+func acctOf(st *State, a *AccountRec, devices int) adminAcct {
+	p, _ := planOf(st, a, nowS())
 	return adminAcct{ID: a.ID, Login: a.Login, Name: a.Name, Email: a.Email, Created: a.Created, Admin: a.Admin, Disabled: a.Disabled,
-		Devices: devices, Terminals: len(a.Terminals)}
+		Verified: a.Verified, Pending: a.Pending, Level: p.Level, PlanName: p.Name, LevelUntil: a.LevelUntil, Devices: devices, Terminals: len(a.Terminals)}
 }
 
 func (w *web) adminAccounts(q *req) {
 	f := strings.ToLower(strings.TrimSpace(q.r.URL.Query().Get("q")))
+	status := q.r.URL.Query().Get("status") // pending, disabled, admin, unverified, or all
 	all := []adminAcct{}
 	w.s.store.Do(func(st *State) bool {
 		count := map[string]int{}
@@ -206,14 +213,27 @@ func (w *web) adminAccounts(q *req) {
 				!strings.Contains(strings.ToLower(a.Email), f) && a.ID != f {
 				continue
 			}
-			all = append(all, acctOf(a, count[a.ID]))
+			if status == "pending" && !a.Pending || status == "disabled" && a.Disabled == "" || status == "admin" && !a.Admin ||
+				status == "unverified" && (a.Verified || a.Email == "") {
+				continue
+			}
+			all = append(all, acctOf(st, a, count[a.ID]))
 		}
 		return false
 	})
 	sort.Slice(all, func(i, j int) bool { return all[i].Created > all[j].Created })
 	p := pageOf(q)
 	rows, more := paging(all, p)
-	q.ok(obj{"rows": rows, "page": p, "more": more, "total": len(all)})
+	pending := 0
+	w.s.store.Do(func(st *State) bool {
+		for _, a := range st.Accounts {
+			if a.Pending {
+				pending++
+			}
+		}
+		return false
+	})
+	q.ok(obj{"rows": rows, "page": p, "more": more, "total": len(all), "pending": pending})
 }
 
 func (w *web) adminAccountNew(q *req) {
@@ -254,7 +274,7 @@ func (w *web) adminAccount(q *req) {
 					n++
 				}
 			}
-			c := acctOf(x, n)
+			c := acctOf(st, x, n)
 			a = &c
 		}
 		return false
@@ -264,7 +284,24 @@ func (w *web) adminAccount(q *req) {
 		return
 	}
 	devs, terms, sess := w.mine(id, "")
-	q.ok(obj{"account": a, "devices": devs, "terminals": terms, "sessions": sess, "self": id == q.acct.ID})
+	subs := []SubRec{}
+	var hist []UsagePeriod
+	w.s.store.Do(func(st *State) bool {
+		for i := len(st.SubLog) - 1; i >= 0 && len(subs) < 50; i-- {
+			if st.SubLog[i].Acct == id {
+				subs = append(subs, st.SubLog[i])
+			}
+		}
+		if u, _ := usageOf(st, id, nowS()); u != nil {
+			hist = u.Hist
+		}
+		return false
+	})
+	if hist == nil {
+		hist = []UsagePeriod{}
+	}
+	q.ok(obj{"account": a, "devices": devs, "terminals": terms, "sessions": sess, "self": id == q.acct.ID,
+		"plan": w.s.planData(id), "subs": subs, "history": hist})
 }
 
 func (w *web) adminAccountOp(q *req) {
@@ -304,8 +341,20 @@ func (w *web) adminAccountOp(q *req) {
 			w.s.endAccountSessions(id, "")
 			out = obj{"password": pw}
 		}
-	case "delete":
+	case "delete", "reject":
 		ok = w.s.deleteAccount(id)
+	case "approve", "verify":
+		w.s.store.Do(func(st *State) bool {
+			if a := st.Accounts[id]; a != nil {
+				if op == "approve" {
+					a.Pending = false
+				} else {
+					a.Verified = true
+				}
+				ok = true
+			}
+			return ok
+		})
 	default:
 		q.fail(http.StatusNotFound, "err_not_found")
 		return
@@ -403,9 +452,14 @@ func (w *web) adminInviteRevoke(q *req) {
 
 func (w *web) adminSettings(q *req) {
 	k := w.s.keys
+	x := w.s.settings()
+	smtp := obj{"host": x.SMTP.Host, "port": x.SMTP.Port, "user": x.SMTP.User, "from": x.SMTP.From, "tls": x.SMTP.TLS, "has_pass": x.SMTP.Pass != "",
+		"ready": mailReady(x.SMTP)}
 	q.ok(obj{"signup": w.signupMode(), "link": w.platformLink(), "name": k.Name, "url": k.URL, "relay_ws": k.RelayWS,
 		"relay_udp": k.RelayUDP, "serial": k.ListSerial, "server_key": b64key(k.ServerPub()),
-		"share_needs_owner": w.s.cfg.ShareNeedsOwner, "relay_needs_owner": w.s.cfg.RelayNeedsOwner})
+		"share_needs_owner": w.s.cfg.ShareNeedsOwner, "relay_needs_owner": w.s.cfg.RelayNeedsOwner,
+		"email_verify": x.EmailVerify, "approval": x.Approval, "domains": x.Domains, "default_level": x.DefaultLevel,
+		"captcha": x.Captcha, "contact": x.Contact, "smtp": smtp})
 }
 
 func (w *web) adminSettingsPost(q *req) {

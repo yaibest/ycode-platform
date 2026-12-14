@@ -90,11 +90,14 @@ func (p *testPlat) dial(id *npf.Identity) *tclient {
 	return &tclient{t: p.t, ws: ws, tx: tx, rx: rx, hash: h, id: id}
 }
 
-func (c *tclient) req(typ string, data any) string {
+func (c *tclient) req(typ string, data any) string { return c.reqApp(typ, data, false) }
+
+// reqApp: a request, an application's (npf_request: "app": true) when app
+func (c *tclient) reqApp(typ string, data any, app bool) string {
 	c.seq++
 	id := "r" + strconv.Itoa(c.seq)
 	d, _ := json.Marshal(data)
-	b, _ := json.Marshal(Msg{V: 1, Type: typ, ID: id, Data: d})
+	b, _ := json.Marshal(Msg{V: 1, Type: typ, ID: id, App: app, Data: d})
 	ct, _ := c.tx.Encrypt(nil, b)
 	c.ws.WriteMessage(websocket.BinaryMessage, ct)
 	return id

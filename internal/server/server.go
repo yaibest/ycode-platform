@@ -37,6 +37,7 @@ type Config struct {
 	ShareNeedsOwner bool   // share codes only for a node with an owner account (ycode: yes)
 	RelayNeedsOwner bool   // relays only when the callee has an owner account (off: everyone, one free tier)
 	Signup          string // the web sign-up (off, invite, open) until the console sets it
+	LocalRelayCap   int    // sessions this server relays itself when relay nodes are there to choose (0: only the nodes)
 	Log             *log.Logger
 }
 
@@ -59,6 +60,8 @@ type Server struct {
 	relay *Relay
 	lim   *limits
 	web   *web
+	quota *quotas
+	pow   *powState
 	http  *http.Server
 	ln    net.Listener
 	done  chan struct{}
@@ -78,7 +81,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, keys: k, store: st, log: cfg.Log, nodes: map[uint64]*Conn{},
 		clients: map[[32]byte]*Conn{}, calls: map[string]*Call{}, perIP: map[string]int{},
-		replace: map[uint64][]int64{}, lim: newLimits(), done: make(chan struct{})}
+		replace: map[uint64][]int64{}, lim: newLimits(), quota: newQuotas(), pow: newPow(), done: make(chan struct{})}
 	if k.ServerList == "" {
 		k.SignList()
 		if err := k.Save(cfg.Data); err != nil {
@@ -90,6 +93,8 @@ func New(cfg Config) (*Server, error) {
 }
 
 func (s *Server) logf(f string, a ...any) { s.log.Printf(f, a...) }
+func (s *Server) relayUDP() []string      { return s.keys.RelayUDP }
+func (s *Server) relayWS() string         { return s.keys.RelayWS }
 
 // paths of the signaling and the WS relay, from the URLs in keys.json
 func pathOf(u, def string) string {
@@ -110,6 +115,7 @@ func (s *Server) Start() error {
 	mux := http.NewServeMux()
 	mux.HandleFunc(pathOf(s.keys.URL, "/sig"), s.serveSig)
 	mux.HandleFunc(pathOf(s.keys.RelayWS, "/relay"), s.relay.serveWS)
+	mux.HandleFunc("/node", s.relay.serveNode)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok\n")) })
 	s.web = newWeb(s)
 	s.web.routes(mux)
@@ -200,6 +206,7 @@ func isLoopback(ip string) bool {
 func (s *Server) sweep() {
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
+	n := 0
 	for {
 		select {
 		case <-t.C:
@@ -209,5 +216,10 @@ func (s *Server) sweep() {
 		s.relay.sweep()
 		s.callsSweep()
 		s.lim.sweep()
+		if n++; n%12 == 0 { // once a minute
+			s.planCheck()
+			s.tokensSweep()
+			s.pow.sweep()
+		}
 	}
 }

@@ -29,11 +29,35 @@ type State struct {
 	WebSessions map[string]*WebSession `json:"web_sessions,omitempty"`
 	Invites     map[string]*InviteRec  `json:"invites,omitempty"`
 	Settings    Settings               `json:"settings"`
+
+	// plans and quotas (plans.go), claim codes (claim.go), e-mail tokens (mail.go), relay nodes (relaynode.go)
+	Plans      map[string]*PlanRec      `json:"plans,omitempty"` // by level
+	SubLog     []SubRec                 `json:"sub_log,omitempty"`
+	Usage      map[string]*UsageRec     `json:"usage,omitempty"` // by account
+	Claims     map[string]*ClaimRec     `json:"claims,omitempty"`
+	Tokens     map[string]*TokenRec     `json:"tokens,omitempty"`
+	RelayNodes map[string]*RelayNodeRec `json:"relay_nodes,omitempty"` // by id
 }
 
 // Settings are the platform's own, changed in the console.
 type Settings struct {
-	Signup string `json:"signup,omitempty"` // off, invite, open ("" the serve flag's default)
+	Signup       string   `json:"signup,omitempty"` // off, invite, open ("" the serve flag's default)
+	EmailVerify  bool     `json:"email_verify,omitempty"`
+	Approval     bool     `json:"approval,omitempty"`
+	Domains      []string `json:"domains,omitempty"` // e-mail domains sign-up allows (none: any)
+	DefaultLevel int      `json:"default_level,omitempty"`
+	Captcha      bool     `json:"captcha,omitempty"`
+	Contact      string   `json:"contact,omitempty"` // how users reach the operator (to buy a plan)
+	SMTP         SMTPConf `json:"smtp"`
+}
+
+type SMTPConf struct {
+	Host string `json:"host,omitempty"`
+	Port int    `json:"port,omitempty"`
+	User string `json:"user,omitempty"`
+	Pass string `json:"pass,omitempty"`
+	From string `json:"from,omitempty"`
+	TLS  string `json:"tls,omitempty"` // starttls (default), tls (implicit), none
 }
 
 type WebSession struct {
@@ -91,7 +115,13 @@ type AccountRec struct {
 	Terminals map[string]string `json:"terminals"`          // key fingerprint (decimal) -> its login's lid (base64url)
 	Admin     bool              `json:"admin,omitempty"`    // may use the console (/admin)
 	Disabled  string            `json:"disabled,omitempty"` // a reason: refused at every login
-	Email     string            `json:"email,omitempty"`    // shown only (no mail is sent)
+	Email     string            `json:"email,omitempty"`
+	Verified  bool              `json:"verified,omitempty"` // its e-mail confirmed
+	Pending   bool              `json:"pending,omitempty"`  // waits for the operator's approval (refused at login)
+	// its subscription (plans.go): the level until then (0 for ever), from when its periods count
+	Level      int   `json:"level,omitempty"`
+	LevelUntil int64 `json:"level_until,omitempty"`
+	LevelStart int64 `json:"level_start,omitempty"`
 }
 
 type ShareRec struct {
@@ -152,6 +182,21 @@ func (s *Store) fill() {
 	if s.S.Invites == nil {
 		s.S.Invites = map[string]*InviteRec{}
 	}
+	if s.S.Plans == nil {
+		s.S.Plans = map[string]*PlanRec{}
+	}
+	if s.S.Usage == nil {
+		s.S.Usage = map[string]*UsageRec{}
+	}
+	if s.S.Claims == nil {
+		s.S.Claims = map[string]*ClaimRec{}
+	}
+	if s.S.Tokens == nil {
+		s.S.Tokens = map[string]*TokenRec{}
+	}
+	if s.S.RelayNodes == nil {
+		s.S.RelayNodes = map[string]*RelayNodeRec{}
+	}
 }
 
 // Do runs fn under the store's lock and saves when it says so.
@@ -193,6 +238,7 @@ type CallRecord struct {
 	CalleeIP  string   `json:"callee_ip"`
 	Auth      string   `json:"auth"`
 	Relays    []string `json:"relays,omitempty"`
+	BillTo    string   `json:"bill_to,omitempty"` // the account its relayed bytes count on
 	Up        int64    `json:"up"`
 	Down      int64    `json:"down"`
 }

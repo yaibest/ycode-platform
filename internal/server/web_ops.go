@@ -31,6 +31,10 @@ func (s *Server) countRelayed(n int64) {
 }
 
 type liveStats struct {
+	Pending      int   `json:"pending"`   // accounts waiting for approval
+	Paid         int   `json:"paid"`      // accounts on a level above 0
+	Exhausted    int   `json:"exhausted"` // accounts whose quota is used up now
+	RelayNodes   int   `json:"relay_nodes"`
 	Nodes        int   `json:"nodes"`
 	Clients      int   `json:"clients"`
 	Calls        int   `json:"calls"`
@@ -52,10 +56,23 @@ func (s *Server) stats() liveStats {
 	s.relay.mu.Lock()
 	st.Allocs = len(s.relay.byHint)
 	s.relay.mu.Unlock()
+	now := nowS()
 	s.store.Do(func(x *State) bool {
 		st.Enrolled, st.Accounts = len(x.Nodes), len(x.Accounts)
+		for _, a := range x.Accounts {
+			if a.Pending {
+				st.Pending++
+			}
+			if a.Level > 0 && (a.LevelUntil == 0 || a.LevelUntil > now) {
+				st.Paid++
+			}
+		}
 		return false
 	})
+	s.quota.mu.Lock()
+	st.Exhausted = len(s.quota.ex)
+	s.quota.mu.Unlock()
+	st.RelayNodes = s.nodesOnline()
 	return st
 }
 

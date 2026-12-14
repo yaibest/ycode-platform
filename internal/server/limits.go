@@ -69,3 +69,6 @@ func (l *limits) sweep() {
 		}
 	}
 }
+
+// reset forgets every bucket (tests)
+func (l *limits) reset() { l.mu.Lock(); l.b = map[string]*bucket{}; l.mu.Unlock() }

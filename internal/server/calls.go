@@ -184,12 +184,21 @@ func (s *Server) onCall(c *Conn, m *Msg) {
 	s.calls[id] = k
 	s.mu.Unlock()
 
-	// relays for both sides now: the caller binds while the callee answers
-	if s.relayFor(num) {
-		k.alloc[0] = s.relay.alloc(k, 0, k.a.natUDP)
-		k.alloc[1] = s.relay.alloc(k, 1, k.b.natUDP)
-		s.relay.pair(k.alloc[0], k.alloc[1])
+	// relays for both sides now: the caller binds while the callee answers; on the callee owner's plan (plans.go).
+	// No relay means no path in this version (no hole punching yet): a used-up quota refuses the call
+	terms := s.relayPolicy(num)
+	if !terms.allow && terms.reason == "quota" {
+		s.mu.Lock()
+		delete(s.calls, id)
+		s.mu.Unlock()
+		c.fail(m, "quota", "")
+		return
+	}
+	if terms.allow {
+		k.alloc[0], k.alloc[1] = s.relay.allocPair(k, k.a.natUDP, k.b.natUDP)
+		s.relay.setTerms(terms, k.alloc[0], k.alloc[1])
 		k.rec.Relays = append(k.rec.Relays, k.alloc[0].mode+"/"+k.alloc[1].mode)
+		k.rec.BillTo = terms.billTo
 	}
 	rep := obj{}
 	if k.alloc[0] != nil {
@@ -219,22 +228,6 @@ func (s *Server) onCall(c *Conn, m *Msg) {
 	s.logf("call %s: %s -> %s (%s%s), relay %s", id, k.a.String(), k.b.String(), d.Auth,
 		map[bool]string{true: ", share code", false: ""}[d.Share], k.rec.Relays)
 	callee.request("incoming", inc, incomingWait, func(r *Msg) { s.answered(k, r) })
-}
-
-// relayFor: the platform's policy for relays (platform.md: on the callee
-// owner's account; the first version lets everyone through)
-func (s *Server) relayFor(callee uint64) bool {
-	if !s.cfg.RelayNeedsOwner {
-		return true
-	}
-	owner := ""
-	s.store.Do(func(st *State) bool {
-		if r := st.Nodes[strconv.FormatUint(callee, 10)]; r != nil {
-			owner = r.Owner
-		}
-		return false
-	})
-	return owner != ""
 }
 
 type incomingReply struct {
@@ -467,8 +460,8 @@ func (s *Server) onRelaySwitch(c *Conn, m *Msg) {
 	}
 	k.mu.Unlock()
 	if realloc {
-		na := s.relay.alloc(k, side, want == "udp")
 		other := k.alloc[1-side]
+		na := s.relay.allocNear(k, side, want == "udp", other)
 		s.relay.replace(cur, na, other)
 		k.mu.Lock()
 		k.alloc[side] = na

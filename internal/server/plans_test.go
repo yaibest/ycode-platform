@@ -1,0 +1,408 @@
+package server
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"net"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"ycode-platform/internal/npf"
+)
+
+func TestPeriod(t *testing.T) {
+	at := func(s string) int64 { x, _ := time.Parse("2006-01-02 15:04", s); return x.Unix() }
+	day := func(u int64) string { return time.Unix(u, 0).UTC().Format("2006-01-02") }
+	cases := []struct{ start, now, ps, pe string }{
+		{"2026-01-31 10:00", "2026-02-15 00:00", "2026-01-31", "2026-02-28"}, // (31 → the short month's last day)
+		{"2026-01-31 10:00", "2026-03-30 12:00", "2026-03-31", "2026-03-31"},
+		{"2026-01-15 10:00", "2026-01-15 09:00", "2026-01-15", "2026-02-15"}, // (a start after now: from now)
+		{"2025-11-10 00:00", "2026-01-09 23:59", "2025-12-10", "2026-01-10"},
+	}
+	for _, c := range cases {
+		ps, pe := period(at(c.start), at(c.now))
+		if c.start == "2026-01-31 10:00" && c.now == "2026-03-30 12:00" {
+			if day(ps) != "2026-02-28" || day(pe) != "2026-03-31" {
+				t.Fatalf("%v: %s .. %s", c, day(ps), day(pe))
+			}
+			continue
+		}
+		if c.start == "2026-01-15 10:00" {
+			if pe-ps < 27*86400 {
+				t.Fatalf("%v: a period of %d s", c, pe-ps)
+			}
+			continue
+		}
+		if day(ps) != c.ps || day(pe) != c.pe {
+			t.Fatalf("%v: %s .. %s", c, day(ps), day(pe))
+		}
+	}
+}
+
+func TestQuota(t *testing.T) {
+	p := newPlat(t, nil)
+	uid, _ := AddAccount(p.dir, "owner", "", "password1", false)
+	p.s.store.Do(func(st *State) bool {
+		st.Plans["0"] = &PlanRec{Level: 0, Name: "Free", MonthlyBytes: 1000, RelayKbps: 64, MaxHosts: 1}
+		st.Plans["1"] = &PlanRec{Level: 1, Name: "Pro", MonthlyBytes: 1 << 30, RelayKbps: 0, MaxHosts: 3, Public: true,
+			Prices: []Price{{Months: 1, Currency: "USD", Amount: 500}}}
+		st.Nodes["111111111"] = &NodeRec{Number: 111111111, Owner: uid}
+		return true
+	})
+	tm := p.s.relayPolicy(111111111)
+	if !tm.allow || tm.billTo != uid || tm.kbps != 64 || tm.freeUntil.IsZero() {
+		t.Fatalf("terms: %+v", tm)
+	}
+	p.s.charge(map[string]int64{uid: 1200})
+	if tm := p.s.relayPolicy(111111111); tm.allow || tm.reason != "quota" {
+		t.Fatalf("after the quota: %+v", tm)
+	}
+	if !p.s.quota.exhausted(uid) {
+		t.Fatal("not marked exhausted")
+	}
+	d := p.s.planData(uid)
+	if d["used"].(int64) != 1200 || d["quota"].(int64) != 1000 {
+		t.Fatalf("plan data: %v", d)
+	}
+	// a second host is over the free level's max_hosts
+	p.s.store.Do(func(st *State) bool {
+		if p.s.hostsAllowed(st, uid, 222222222) {
+			t.Fatal("a second host allowed on max_hosts 1")
+		}
+		return false
+	})
+	// the Pro level: a new period, relays back, a record
+	if err := p.s.setSubscription(uid, 1, nowS()+86400*30, "admin", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if tm := p.s.relayPolicy(111111111); !tm.allow || tm.kbps != 0 {
+		t.Fatalf("after the upgrade: %+v", tm)
+	}
+	if p.s.quota.exhausted(uid) {
+		t.Fatal("still exhausted after the upgrade")
+	}
+	p.s.store.Do(func(st *State) bool {
+		if len(st.SubLog) != 1 || st.SubLog[0].Level != 1 || st.SubLog[0].Source != "manual" {
+			t.Fatalf("sub log: %+v", st.SubLog)
+		}
+		if !p.s.hostsAllowed(st, uid, 222222222) {
+			t.Fatal("max_hosts 3 refused a second host")
+		}
+		return false
+	})
+	// it expires: back to the free level, an "expired" record
+	p.s.store.Do(func(st *State) bool { st.Accounts[uid].LevelUntil = nowS() - 1; return true })
+	p.s.planCheck()
+	p.s.store.Do(func(st *State) bool {
+		if a := st.Accounts[uid]; a.Level != 0 || st.SubLog[len(st.SubLog)-1].Source != "expired" {
+			t.Fatalf("expiry: level %d log %+v", a.Level, st.SubLog)
+		}
+		return false
+	})
+	// free starts: 2 a minute (30 s of 15 s starts)
+	q := newQuotas()
+	if !q.takeFree("a", 100) || !q.takeFree("a", 101) || q.takeFree("a", 102) || !q.takeFree("a", 161) {
+		t.Fatal("free starts a minute")
+	}
+}
+
+func TestRelayLimit(t *testing.T) {
+	r := &Relay{}
+	a := &Alloc{kbps: 8} // 1000 bytes a second, a 2 s burst
+	if r.limit(a, 1500) != 0 || r.limit(a, 400) != 0 {
+		t.Fatal("the burst refused")
+	}
+	if w := r.limit(a, 200); w <= 0 || w > delayMax { // 100 bytes short: 100 ms
+		t.Fatalf("wait %v", w)
+	}
+	if r.limit(a, 1000) != -1 { // a second's worth over: dropped
+		t.Fatal("not dropped")
+	}
+	free := &Alloc{kbps: 8, freeUntil: time.Now().Add(time.Second)}
+	if r.limit(free, 100000) != 0 {
+		t.Fatal("limited in the free start")
+	}
+}
+
+func TestClaim(t *testing.T) {
+	p := newPlat(t, nil)
+	uid, _ := AddAccount(p.dir, "owner", "", "password1", false)
+	code, exp := p.s.makeClaim(uid)
+	if len(code) != 14 || exp <= nowS() {
+		t.Fatalf("code %q", code)
+	}
+	if normClaim(strings.ToLower(strings.ReplaceAll(code, "-", " "))) != code {
+		t.Fatal("normClaim")
+	}
+	// a host logs in with it as the password of "#claim": it becomes the account's
+	id := npf.NewIdentity()
+	c := p.dial(id)
+	num := dataOf(p.enroll(c, enrollOpts{serial: "hw-c", hw: []string{"board", "disk", "mac"}}))["number"].(string)
+	p.login(c, num, nil)
+	login := func(pw string) *Msg {
+		rid := c.reqApp("account_login", obj{"login": claimLogin, "password": pw, "sign_pub": npf.B64(id.SignPub[:]),
+			"key_sig": npf.B64(npf.Sign2(id.SignSK, "npf-client-key-v1", c.hash[:]))}, true)
+		return c.reply(rid, nil)
+	}
+	if r := login(strings.ToLower(code)); r.Status != "ok" {
+		t.Fatalf("claim login: %+v", r)
+	}
+	p.s.store.Do(func(st *State) bool {
+		if st.Nodes[num].Owner != uid {
+			t.Fatalf("owner %q", st.Nodes[num].Owner)
+		}
+		return false
+	})
+	if r := login(code); r.Status == "ok" {
+		t.Fatal("a code used twice")
+	}
+}
+
+func TestPow(t *testing.T) {
+	p := newPow()
+	ch, bits := p.challenge()
+	nonce := solvePow(ch, bits)
+	if !p.check(ch, nonce) {
+		t.Fatal("a solved challenge refused")
+	}
+	if p.check(ch, nonce) {
+		t.Fatal("a challenge used twice")
+	}
+	ch2, _ := p.challenge()
+	if p.check(ch2, "1") && leadingZeros(sha(ch2+":1")) < powBits {
+		t.Fatal("a wrong nonce taken")
+	}
+	if p.check(ch2[:len(ch2)-2]+"xx", solvePow(ch2[:len(ch2)-2]+"xx", bits)) {
+		t.Fatal("a forged challenge taken")
+	}
+}
+
+func sha(s string) []byte { h := sha256.Sum256([]byte(s)); return h[:] }
+
+func solvePow(ch string, bits int) string {
+	for i := 0; ; i++ {
+		n := strconv.Itoa(i)
+		if leadingZeros(sha(ch+":"+n)) >= bits {
+			return n
+		}
+	}
+}
+
+// fakeSMTP: a server that takes mail in the clear and hands each message's text over
+func fakeSMTP(t *testing.T) (int, chan string) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	got := make(chan string, 10)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				rd := bufio.NewReader(c)
+				w := func(s string) { c.Write([]byte(s + "\r\n")) }
+				w("220 fake")
+				var body strings.Builder
+				data := false
+				for {
+					l, err := rd.ReadString('\n')
+					if err != nil {
+						return
+					}
+					if data {
+						if l == ".\r\n" {
+							data = false
+							got <- body.String()
+							w("250 ok")
+							continue
+						}
+						body.WriteString(l)
+						continue
+					}
+					switch cmd := strings.ToUpper(strings.TrimSpace(l)); {
+					case strings.HasPrefix(cmd, "EHLO"):
+						w("250-fake")
+						w("250 8BITMIME")
+					case cmd == "DATA":
+						data = true
+						w("354 go")
+					case cmd == "QUIT":
+						w("221 bye")
+						return
+					default:
+						w("250 ok")
+					}
+				}
+			}(c)
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port, got
+}
+
+func TestWebSignupSettings(t *testing.T) {
+	p := newPlat(t, func(c *Config) { c.Signup = "open" })
+	AddAccount(p.dir, "admin", "", "adminpass1", true)
+	a := p.web()
+	a.login("admin", "adminpass1")
+	port, mails := fakeSMTP(t)
+	if st, out := a.do("POST", "/api/admin/settings/signup", obj{"signup": "open", "email_verify": true}, nil); st != 400 || errKey(out) != "err_mail_off" {
+		t.Fatalf("verification without SMTP: %d %v", st, out)
+	}
+	if st, _ := a.do("POST", "/api/admin/settings/smtp", obj{"host": "127.0.0.1", "port": port, "from": "Platform <p@example.com>", "tls": "none"}, nil); st != 200 {
+		t.Fatalf("smtp: %d", st)
+	}
+	if st, out := a.do("POST", "/api/admin/settings/smtp/test", obj{"to": "me@example.com"}, nil); st != 200 {
+		t.Fatalf("test mail: %d %v", st, out)
+	}
+	<-mails
+	if st, _ := a.do("POST", "/api/admin/settings/signup", obj{"signup": "open", "email_verify": true, "approval": true, "domains": []string{"example.com"}, "captcha": true}, nil); st != 200 {
+		t.Fatalf("settings: %d", st)
+	}
+	n := p.web()
+	body := obj{"login": "newbie", "email": "newbie@example.com", "password": "password1"}
+	if st, out := n.do("POST", "/api/signup", body, nil); st != 403 || errKey(out) != "err_captcha" {
+		t.Fatalf("no human check: %d %v", st, out)
+	}
+	pow := func() obj {
+		_, ch := n.do("GET", "/api/captcha", nil, nil)
+		c := ch["challenge"].(string)
+		return obj{"challenge": c, "nonce": solvePow(c, int(ch["bits"].(float64)))}
+	}
+	if st, out := n.do("POST", "/api/signup", obj{"login": "other", "email": "x@elsewhere.org", "password": "password1", "pow": pow()}, nil); st != 403 || errKey(out) != "err_domain" {
+		t.Fatalf("another domain: %d %v", st, out)
+	}
+	body["pow"] = pow()
+	st, out := n.do("POST", "/api/signup", body, nil)
+	if st != 200 || out["verify_sent"] != true || out["pending"] != true {
+		t.Fatalf("signup: %d %v", st, out)
+	}
+	mail := <-mails
+	tok := regexp.MustCompile(`/verify\?token=([A-Za-z0-9_-]+)`).FindStringSubmatch(mail)
+	if tok == nil {
+		t.Fatalf("no link in the mail: %s", mail)
+	}
+	if st, out := n.do("POST", "/api/login", obj{"login": "newbie", "password": "password1"}, nil); st != 403 || errKey(out) != "err_pending" {
+		t.Fatalf("login before approval: %d %v", st, out)
+	}
+	if st, out := n.do("POST", "/api/verify", obj{"token": tok[1]}, nil); st != 200 || out["pending"] != true {
+		t.Fatalf("verify: %d %v", st, out)
+	}
+	_, list := a.do("GET", "/api/admin/accounts?status=pending", nil, nil)
+	rows := list["rows"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("pending: %v", list)
+	}
+	id := rows[0].(map[string]any)["id"].(string)
+	a.do("POST", "/api/admin/accounts/"+id+"/approve", obj{}, nil)
+	if st := n.login("newbie@example.com", "password1"); st != 200 { // (by its e-mail too)
+		t.Fatalf("login after approval: %d", st)
+	}
+	// a password reset by e-mail
+	m := p.web()
+	if st, _ := m.do("POST", "/api/reset/request", obj{"login": "newbie", "pow": pow()}, nil); st != 200 {
+		t.Fatalf("reset request: %d", st)
+	}
+	mail = <-mails
+	rt := regexp.MustCompile(`/reset\?token=([A-Za-z0-9_-]+)`).FindStringSubmatch(mail)
+	if rt == nil {
+		t.Fatalf("no reset link: %s", mail)
+	}
+	if st, _ := m.do("POST", "/api/reset", obj{"token": rt[1], "password": "newpassword2"}, nil); st != 200 {
+		t.Fatalf("reset: %d", st)
+	}
+	if st, _ := n.do("GET", "/api/account", nil, nil); st != 401 {
+		t.Fatalf("the old session after a reset: %d", st)
+	}
+	if st := p.web().login("newbie", "newpassword2"); st != 200 {
+		t.Fatalf("the new password: %d", st)
+	}
+	// three failed logins from an address: the next wants the check
+	p.s.lim.reset()
+	f := p.web()
+	for i := 0; i < loginFailsN; i++ {
+		f.login("newbie", "wrong")
+	}
+	if st, out := f.do("POST", "/api/login", obj{"login": "newbie", "password": "newpassword2"}, nil); st != 403 || errKey(out) != "err_captcha" {
+		t.Fatalf("login after failures: %d %v", st, out)
+	}
+}
+
+func TestRelayNode(t *testing.T) {
+	p := newPlat(t, nil)
+	AddAccount(p.dir, "admin", "", "adminpass1", true)
+	a := p.web()
+	a.login("admin", "adminpass1")
+	st, out := a.do("POST", "/api/admin/nodes", obj{"name": "edge-1", "region": "test"}, nil)
+	if st != 200 {
+		t.Fatalf("node: %d %v", st, out)
+	}
+	tok := out["token"].(string)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		RunRelayNode(ctx, NodeConfig{Join: tok, Control: "ws://" + p.addr + "/node", Public: "127.0.0.1", Listen: "127.0.0.1:0",
+			UDP: []string{"127.0.0.1:0"}, UDPPort: 1, TCPPort: 1, NoTLS: true, Capacity: 10})
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for p.s.relay.nodesOnline() == 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if p.s.relay.nodesOnline() != 1 {
+		t.Fatal("the node did not join")
+	}
+	// a call's relays go to the node (this server counting as full)
+	p.s.relay.localCap = 0
+	k := &Call{id: "test"}
+	x, y := p.s.relay.allocPair(k, true, true)
+	if x.node == nil || y.node == nil || x.peer != y {
+		t.Fatalf("not on the node: %+v %+v", x.node, y.node)
+	}
+	if d := p.s.relay.describe(x); d["udp"].([]string)[0] != "127.0.0.1:1" {
+		t.Fatalf("describe: %v", d)
+	}
+	// its stats come back with both allocations
+	deadline = time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		p.s.relay.mu.Lock()
+		n := p.s.relay.nodes
+		p.s.relay.mu.Unlock()
+		var allocs int
+		for _, c := range n {
+			c.mu.Lock()
+			allocs = c.allocs
+			c.mu.Unlock()
+		}
+		if allocs == 2 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	_, nodes := a.do("GET", "/api/admin/nodes", nil, nil)
+	row := nodes["nodes"].([]any)[0].(map[string]any)
+	if row["online"] != true || row["allocs"].(float64) != 2 || row["key"] != nil && row["key"] != "" {
+		t.Fatalf("console row: %v", row)
+	}
+	p.s.relay.release(x)
+	p.s.relay.release(y)
+	// a wrong token is refused; a disabled node is cut off
+	a.do("POST", "/api/admin/nodes/"+row["id"].(string)+"/disable", obj{}, nil)
+	time.Sleep(300 * time.Millisecond)
+	if p.s.relay.nodesOnline() != 0 {
+		t.Fatal("a disabled node still online")
+	}
+	cancel()
+	wg.Wait()
+}

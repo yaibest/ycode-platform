@@ -91,24 +91,60 @@ type Alloc struct {
 	accepted   bool
 	lastRx     time.Time
 	bytes      int64 // AnLiu bytes this side sent through the relay
+
+	// the terms (plans.go): who pays, its rate (0 unlimited) and its plan's, free until then; the bytes billed so far;
+	// the token bucket and what waits in it
+	billTo    string
+	kbps      int
+	planKbps  int
+	freeUntil time.Time
+	billed    int64
+	tokens    float64
+	tokAt     time.Time
+	delayed   int
+
+	node *nodeConn // on the platform: made on this relay node (a mirror; nil: here)
+	held bool      // on a relay node: the platform's (released when it says, or long idle)
+}
+
+const (
+	burstSeconds = 2                      // a rate-limited side may burst this long
+	delayMax     = 250 * time.Millisecond // a datagram over the rate waits at most this, else it is dropped
+	delayedMax   = 64 << 10               // bytes waiting in a side's bucket
+)
+
+// relayHost: what the relay needs from where it runs (the platform's server, or a relay node: relaynode.go)
+type relayHost interface {
+	logf(f string, a ...any)
+	charge(bytes map[string]int64)
+	relayUDP() []string // the UDP relay's public addresses
+	relayWS() string    // the WS relay's URL
 }
 
 type Relay struct {
-	s      *Server
+	host   relayHost
 	mu     sync.Mutex
 	byHint map[[3]byte]*Alloc
 	socks  []*udpSock
 	secret [32]byte
 	queued int
+	toBill map[string]int64 // billed bytes not yet charged, by account (the sweep charges them)
+
+	// relay nodes (relaynode.go), on the platform's server only: the connected ones, the allocations made on them
+	// (mirrors: the bytes from their stats), the local relay's capacity when choosing (0: only the nodes)
+	nodes    map[string]*nodeConn
+	remote   map[[8]byte]*Alloc
+	localCap int
 }
 
 func newRelay(s *Server) *Relay {
-	r := &Relay{s: s, byHint: map[[3]byte]*Alloc{}}
+	r := &Relay{host: s, byHint: map[[3]byte]*Alloc{}, toBill: map[string]int64{}, nodes: map[string]*nodeConn{},
+		remote: map[[8]byte]*Alloc{}, localCap: s.cfg.LocalRelayCap}
 	npf.Random(r.secret[:])
 	return r
 }
 
-func (r *Relay) hasUDP() bool { return len(r.socks) > 0 && len(r.s.keys.RelayUDP) > 0 }
+func (r *Relay) hasUDP() bool { return len(r.socks) > 0 && len(r.host.relayUDP()) > 0 }
 
 func (r *Relay) listenUDP(addr string) error {
 	pc, err := net.ListenPacket("udp4", addr)
@@ -118,7 +154,7 @@ func (r *Relay) listenUDP(addr string) error {
 	us := &udpSock{raw: pc, pc: ipv4.NewPacketConn(pc), local: pc.LocalAddr().(*net.UDPAddr)}
 	if us.local.IP.IsUnspecified() {
 		if err := us.pc.SetControlMessage(ipv4.FlagDst, true); err != nil {
-			r.s.logf("relay: %s: no per-packet source address (%v): replies go from the default address", addr, err)
+			r.host.logf("relay: %s: no per-packet source address (%v): replies go from the default address", addr, err)
 		}
 	}
 	r.socks = append(r.socks, us)
@@ -205,6 +241,31 @@ func (r *Relay) alloc(k *Call, side int, udp bool) *Alloc {
 	return r.newAlloc(mode, func(a *Alloc) { a.call, a.side = k, side })
 }
 
+// allocPair: both sides of a call, on this relay or on the relay node with the most room (both on the same one)
+func (r *Relay) allocPair(k *Call, udpA, udpB bool) (*Alloc, *Alloc) {
+	if n := r.pickNode(); n != nil {
+		a, b := r.remoteAlloc(n, k, 0, udpA), r.remoteAlloc(n, k, 1, udpB)
+		r.mu.Lock()
+		a.peer, b.peer = b, a
+		r.mu.Unlock()
+		n.send(obj{"t": "alloc", "allocs": []obj{r.allocMsg(a), r.allocMsg(b)}, "pair": []string{npf.B64(a.id[:]), npf.B64(b.id[:])}})
+		return a, b
+	}
+	a, b := r.alloc(k, 0, udpA), r.alloc(k, 1, udpB)
+	r.pair(a, b)
+	return a, b
+}
+
+// allocNear: a new allocation for a side whose other side is other (a relay_switch): on other's node, or here
+func (r *Relay) allocNear(k *Call, side int, udp bool, other *Alloc) *Alloc {
+	if other != nil && other.node != nil && other.node.alive() {
+		a := r.remoteAlloc(other.node, k, side, udp)
+		other.node.send(obj{"t": "alloc", "allocs": []obj{r.allocMsg(a)}})
+		return a
+	}
+	return r.alloc(k, side, udp)
+}
+
 func (r *Relay) pair(a, b *Alloc) {
 	if a != nil && b != nil {
 		r.mu.Lock()
@@ -217,9 +278,16 @@ func (r *Relay) pair(a, b *Alloc) {
 func (r *Relay) replace(old, na, other *Alloc) {
 	r.mu.Lock()
 	na.accepted = old.accepted
+	na.billTo, na.kbps, na.planKbps, na.freeUntil = old.billTo, old.kbps, old.planKbps, old.freeUntil
 	if other != nil {
 		other.peer = na
 		na.peer = other
+	}
+	if na.node != nil {
+		r.termsOut(na)
+		if other != nil {
+			na.node.send(obj{"t": "pair", "a": npf.B64(na.id[:]), "b": npf.B64(other.id[:])})
+		}
 	}
 	r.mu.Unlock()
 	r.release(old)
@@ -236,9 +304,15 @@ func (r *Relay) describe(a *Alloc) obj {
 	d := obj{"mode": a.mode, "relay_id": npf.B64(a.id[:]), "alloc_key": npf.B64(a.key[:]),
 		"expires": nowS() + 3600}
 	if a.mode == "udp" {
-		d["udp"] = r.s.keys.RelayUDP
+		d["udp"] = r.host.relayUDP()
+		if a.node != nil {
+			d["udp"] = a.node.udp
+		}
 	} else {
-		d["ws"] = r.s.keys.RelayWS
+		d["ws"] = r.host.relayWS()
+		if a.node != nil {
+			d["ws"] = a.node.ws
+		}
 	}
 	if a.spare {
 		d["spare"] = true
@@ -253,6 +327,9 @@ func (r *Relay) accepted(k *Call) {
 	for _, a := range k.alloc {
 		if a != nil {
 			a.accepted = true
+			if a.node != nil {
+				a.node.send(obj{"t": "accept", "id": npf.B64(a.id[:])})
+			}
 		}
 	}
 	r.mu.Unlock()
@@ -266,6 +343,12 @@ func (r *Relay) release(a *Alloc) int64 {
 		return a.bytes
 	}
 	a.gone = true
+	r.bill(a)
+	if a.node != nil {
+		delete(r.remote, a.id)
+		a.node.send(obj{"t": "release", "id": npf.B64(a.id[:])})
+		return a.bytes
+	}
 	var h [3]byte
 	copy(h[:], a.id[:3])
 	if r.byHint[h] == a {
@@ -296,11 +379,113 @@ func (r *Relay) idle(k *Call) bool {
 	return n == 2 && (al[0] != nil || al[1] != nil)
 }
 
+// setTerms: a call's allocations get its relay terms (plans.go)
+func (r *Relay) setTerms(t relayTerms, as ...*Alloc) {
+	r.mu.Lock()
+	for _, a := range as {
+		if a != nil {
+			a.billTo, a.kbps, a.planKbps, a.freeUntil = t.billTo, t.kbps, t.kbps, t.freeUntil
+			r.termsOut(a)
+		}
+	}
+	r.mu.Unlock()
+}
+
+// termsOut: a remote allocation's rate goes to its node (locked)
+func (r *Relay) termsOut(a *Alloc) {
+	if a.node != nil {
+		a.node.send(obj{"t": "terms", "id": npf.B64(a.id[:]), "kbps": a.kbps, "free_until": a.freeUntil.UnixMilli()})
+	}
+}
+
+// bill: the side's bytes since the last time, owed by its account unless they were in the free start (locked)
+func (r *Relay) bill(a *Alloc) {
+	d := a.bytes - a.billed
+	if d <= 0 {
+		return
+	}
+	a.billed = a.bytes
+	if a.billTo != "" && time.Now().After(a.freeUntil) {
+		r.toBill[a.billTo] += d
+	}
+}
+
+// slowAccount: the account's quota is used up: its sessions' relays at quotaSlowKbps (unslow: back to the plan's)
+func (r *Relay) slowAccount(acct string) {
+	r.mu.Lock()
+	for _, a := range r.all() {
+		if a.billTo == acct && (a.kbps == 0 || a.kbps > quotaSlowKbps) {
+			a.kbps = quotaSlowKbps
+			r.termsOut(a)
+		}
+	}
+	r.mu.Unlock()
+}
+
+func (r *Relay) unslowAccount(acct string) {
+	r.mu.Lock()
+	for _, a := range r.all() {
+		if a.billTo == acct {
+			a.kbps = a.planKbps
+			r.termsOut(a)
+		}
+	}
+	r.mu.Unlock()
+}
+
+// limit: whether a datagram of n bytes goes now (0), after a wait, or not at all (-1): the side's token bucket
+// (locked)
+func (r *Relay) limit(a *Alloc, n int) time.Duration {
+	if a.kbps <= 0 || time.Now().Before(a.freeUntil) {
+		return 0
+	}
+	bps := float64(a.kbps) * 1000 / 8
+	now := time.Now()
+	if a.tokAt.IsZero() {
+		a.tokens, a.tokAt = bps*burstSeconds, now
+	}
+	a.tokens += now.Sub(a.tokAt).Seconds() * bps
+	if max := bps * burstSeconds; a.tokens > max {
+		a.tokens = max
+	}
+	a.tokAt = now
+	if a.tokens >= float64(n) {
+		a.tokens -= float64(n)
+		return 0
+	}
+	wait := time.Duration((float64(n) - a.tokens) / bps * float64(time.Second))
+	if wait > delayMax || a.delayed+n > delayedMax {
+		return -1
+	}
+	a.tokens -= float64(n)
+	return wait
+}
+
+// all: the allocations here and the mirrors of those on relay nodes (locked)
+func (r *Relay) all() []*Alloc {
+	out := make([]*Alloc, 0, len(r.byHint)+len(r.remote))
+	for _, a := range r.byHint {
+		out = append(out, a)
+	}
+	for _, a := range r.remote {
+		out = append(out, a)
+	}
+	return out
+}
+
 func (r *Relay) sweep() {
+	r.mu.Lock()
+	for _, a := range r.all() {
+		r.bill(a)
+	}
+	owed := r.toBill
+	r.toBill = map[string]int64{}
+	r.mu.Unlock()
+	r.host.charge(owed)
 	r.mu.Lock()
 	var old []*Alloc
 	for _, a := range r.byHint {
-		if a.wsc == nil && time.Since(a.lastRx) > allocIdle && (a.call == nil || a.spare) {
+		if a.wsc == nil && time.Since(a.lastRx) > allocIdle && (a.call == nil || a.spare) && (!a.held || time.Since(a.lastRx) > heldIdle) {
 			old = append(old, a)
 		}
 		if a.queueBytes > 0 && time.Since(a.queueAt) > queueAge {
@@ -503,7 +688,7 @@ var relayDebug = os.Getenv("YCODE_PLATFORM_DEBUG") != ""
 
 func (r *Relay) debugf(f string, v ...any) {
 	if relayDebug {
-		r.s.logf("relay: "+f, v...)
+		r.host.logf("relay: "+f, v...)
 	}
 }
 
@@ -521,9 +706,26 @@ func (r *Relay) forward(a *Alloc, dg []byte) {
 		}
 		a.sentBefore += len(dg)
 	}
+	wait := r.limit(a, len(dg))
+	if wait < 0 {
+		return // (over the rate for longer than delayMax: dropped)
+	}
 	a.bytes += int64(len(dg))
 	r.debugf("%x %s side %d -> %x %s (%d bytes) cur=%v wsc=%v", a.id[:3], a.mode, a.side, b.id[:3], b.mode, len(dg), b.cur != nil, b.wsc != nil)
-	r.deliver(b, dg)
+	if wait == 0 {
+		r.deliver(b, dg)
+		return
+	}
+	cp := append([]byte(nil), dg...)
+	a.delayed += len(cp)
+	time.AfterFunc(wait, func() {
+		r.mu.Lock()
+		a.delayed -= len(cp)
+		if !b.gone {
+			r.deliver(b, cp)
+		}
+		r.mu.Unlock()
+	})
 }
 
 // deliver to b: its WS connection, its UDP address, or its queue

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -34,6 +35,8 @@ const usage = `ycode-platform: the platform ycode's remote mode reaches hosts th
         the model credential NPFV2... the hosts enrol with
   ycode-platform account add --data DIR --login LOGIN --password PASSWORD [--name NAME] [--admin]
         an account (owner of the hosts that log in to it); --admin: it may use the web console
+  ycode-platform relay --join TOKEN --control wss://PLATFORM/node --public HOST [--listen :443] [--udp :3478] [TLS]
+        a relay node (the console's Servers page makes the token): it relays sessions the platform puts on it
   ycode-platform account admin --data DIR LOGIN on|off
         give or take the web console (/admin)
 
@@ -67,6 +70,8 @@ func main() {
 		modelCred(os.Args[2:])
 	case "account":
 		account(os.Args[2:])
+	case "relay":
+		relayNode(os.Args[2:])
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 	default:
@@ -162,6 +167,7 @@ func serve(args []string) {
 	fs.BoolVar(&cfg.ShareNeedsOwner, "share-needs-owner", true, "share codes only for hosts with an owner account")
 	fs.BoolVar(&cfg.RelayNeedsOwner, "relay-needs-owner", false, "relays only to hosts with an owner account")
 	fs.StringVar(&cfg.Signup, "signup", "invite", "web sign-up when the console has not set it: off, invite, open")
+	fs.IntVar(&cfg.LocalRelayCap, "relay-capacity", 1000, "sessions this server relays itself when relay nodes are there to choose from (0: only the nodes)")
 	initFlags(fs, &o)
 	fs.Parse(args)
 	if cfg.Data == "" {
@@ -290,4 +296,36 @@ func account(args []string) {
 		die("%v", err)
 	}
 	fmt.Println("account " + id)
+}
+
+func relayNode(args []string) {
+	fs := flag.NewFlagSet("relay", flag.ExitOnError)
+	var c server.NodeConfig
+	udp := fs.String("udp", ":3478", "UDP addresses to listen on, comma-separated (\"-\": no UDP relay)")
+	fs.StringVar(&c.Join, "join", "", "the join token from the console")
+	fs.StringVar(&c.Control, "control", "", "the platform's node endpoint (wss://HOST:PORT/node)")
+	fs.StringVar(&c.Public, "public", "", "this node's host name or IPv4 address, as devices reach it")
+	fs.StringVar(&c.Listen, "listen", ":443", "the TCP address of the WS relay")
+	fs.IntVar(&c.TCPPort, "port", 443, "the public TCP port")
+	fs.IntVar(&c.UDPPort, "udp-port", 3478, "the public UDP port")
+	fs.StringVar(&c.CertFile, "cert", "", "TLS certificate (PEM)")
+	fs.StringVar(&c.KeyFile, "key", "", "TLS key (PEM)")
+	fs.BoolVar(&c.DevTLS, "dev-tls", false, "a self-signed TLS certificate")
+	fs.BoolVar(&c.NoTLS, "no-tls", false, "plain ws:// (behind a TLS proxy)")
+	fs.StringVar(&c.Region, "region", "", "a region label shown in the console")
+	fs.IntVar(&c.Capacity, "capacity", 1000, "sessions this node takes")
+	fs.Parse(args)
+	if c.Join == "" || c.Control == "" || c.Public == "" {
+		die("relay needs --join, --control and --public")
+	}
+	if *udp != "-" && *udp != "" {
+		c.UDP = strings.Split(*udp, ",")
+	}
+	c.Version = "ycode-platform"
+	c.Log = log.New(os.Stderr, "", log.LstdFlags|log.Lmicroseconds)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := server.RunRelayNode(ctx, c); err != nil {
+		die("%v", err)
+	}
 }

@@ -21,7 +21,10 @@ type meUser struct {
 }
 
 func (w *web) me(q *req) {
-	out := obj{"platform": obj{"name": w.s.keys.Name, "link": w.platformLink()}, "signup": w.signupMode(), "user": nil, "csrf": ""}
+	x := w.s.settings()
+	out := obj{"platform": obj{"name": w.s.keys.Name, "link": w.platformLink()}, "signup": w.signupMode(), "user": nil, "csrf": "",
+		"email_wanted": emailWanted(x), "email_verify": x.EmailVerify && mailReady(x.SMTP), "reset": mailReady(x.SMTP),
+		"captcha_signup": x.Captcha, "captcha_login": w.s.pow.needed(q.ip()), "domains": x.Domains, "contact": x.Contact}
 	if q.in() {
 		out["user"] = meUser{ID: q.acct.ID, Login: q.acct.Login, Name: q.acct.Name, Email: q.acct.Email, Admin: q.acct.Admin,
 			Fresh: nowS()-q.sess.Created < int64(adminFresh.Seconds())}
@@ -31,7 +34,10 @@ func (w *web) me(q *req) {
 }
 
 func (w *web) login(q *req) {
-	var d struct{ Login, Password string }
+	var d struct {
+		Login, Password string
+		Pow             *powIn `json:"pow"`
+	}
 	if !q.body(&d) {
 		return
 	}
@@ -40,22 +46,32 @@ func (w *web) login(q *req) {
 		q.fail(http.StatusTooManyRequests, "err_rate")
 		return
 	}
+	if !w.powOK(q, w.s.pow.needed(q.ip()), d.Pow) { // (after loginFailsN failures from this address)
+		return
+	}
 	var acct *AccountRec
 	w.s.store.Do(func(st *State) bool {
-		for _, a := range st.Accounts {
-			if strings.EqualFold(a.Login, login) {
-				c := *a
-				acct = &c
-			}
+		if id := loginAccount(st, login); id != "" {
+			c := *st.Accounts[id]
+			acct = &c
 		}
 		return false
 	})
 	if acct == nil || !checkPassword(acct.PwHash, d.Password) {
+		w.s.pow.failed(q.ip())
 		q.fail(http.StatusUnauthorized, "err_credentials")
 		return
 	}
-	if acct.Disabled != "" {
+	w.s.pow.cleared(q.ip())
+	switch {
+	case acct.Disabled != "":
 		q.fail(http.StatusForbidden, "err_disabled")
+		return
+	case acct.Pending:
+		q.fail(http.StatusForbidden, "err_pending")
+		return
+	case acct.Email != "" && !acct.Verified && w.s.verifyRequired():
+		q.fail(http.StatusForbidden, "err_unverified")
 		return
 	}
 	csrf := w.startSession(q, acct.ID)
@@ -87,17 +103,46 @@ func (w *web) inviteCheck(q *req) {
 }
 
 func (w *web) signup(q *req) {
-	var d struct{ Invite, Login, Name, Email, Password string }
+	var d struct {
+		Invite, Login, Name, Email, Password string
+		Pow                                  *powIn `json:"pow"`
+	}
 	if !q.body(&d) {
 		return
 	}
 	mode := w.signupMode()
+	x := w.s.settings()
 	if mode == "off" {
 		q.fail(http.StatusForbidden, "err_signup_off")
 		return
 	}
 	if !w.s.lim.allow("websignup-ip:"+q.ip(), webSignupPerIP) {
 		q.fail(http.StatusTooManyRequests, "err_rate")
+		return
+	}
+	if !w.powOK(q, x.Captcha, d.Pow) {
+		return
+	}
+	d.Email = strings.TrimSpace(d.Email)
+	if emailWanted(x) && !okEmail(d.Email) || d.Email != "" && !okEmail(d.Email) {
+		q.fail(http.StatusBadRequest, "err_email")
+		return
+	}
+	if !domainOK(d.Email, x.Domains) {
+		q.fail(http.StatusForbidden, "err_domain")
+		return
+	}
+	emailTaken := false
+	w.s.store.Do(func(st *State) bool {
+		for _, a := range st.Accounts {
+			if d.Email != "" && strings.EqualFold(a.Email, d.Email) {
+				emailTaken = true
+			}
+		}
+		return false
+	})
+	if emailTaken {
+		q.fail(http.StatusConflict, "err_email_taken")
 		return
 	}
 	invKey, ok := w.invite(d.Invite)
@@ -139,7 +184,29 @@ func (w *web) signup(q *req) {
 		q.fail(http.StatusForbidden, "err_invite")
 		return
 	}
+	verify := x.EmailVerify && mailReady(x.SMTP)
+	w.s.store.Do(func(st *State) bool { // (its starting state: approval, the default plan)
+		if a := st.Accounts[id]; a != nil {
+			a.Pending = x.Approval
+			if x.DefaultLevel > 0 && st.Plans[strconv.Itoa(x.DefaultLevel)] != nil {
+				a.Level, a.LevelStart = x.DefaultLevel, nowS()
+				st.SubLog = appendSub(st.SubLog, SubRec{At: nowS(), Acct: id, Level: x.DefaultLevel, Start: nowS(), Source: "signup"})
+			}
+		}
+		return true
+	})
 	w.s.logf("web: account %s signed up (%s)", id, mode)
+	if verify {
+		if err := w.s.mailLink("verify", id, w.base(q), langOf(q.r)); err != nil {
+			w.s.logf("web: verification mail to account %s: %v", id, err)
+		}
+		q.ok(obj{"verify_sent": true, "pending": x.Approval})
+		return
+	}
+	if x.Approval {
+		q.ok(obj{"pending": true})
+		return
+	}
 	csrf := w.startSession(q, id)
 	q.ok(obj{"csrf": csrf})
 }
@@ -247,7 +314,7 @@ func (w *web) mine(acct, current string) ([]devRow, []termRow, []sessRow) {
 
 func (w *web) account(q *req) {
 	devs, terms, sess := w.mine(q.acct.ID, q.sessID)
-	q.ok(obj{"devices": devs, "terminals": terms, "sessions": sess})
+	q.ok(obj{"devices": devs, "terminals": terms, "sessions": sess, "plan": w.s.planData(q.acct.ID)})
 }
 
 func pathNum(q *req, k string) uint64 { n, _ := strconv.ParseUint(q.r.PathValue(k), 10, 64); return n }

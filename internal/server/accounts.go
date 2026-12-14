@@ -45,6 +45,8 @@ var (
 	errLoginBad   = errors.New("a login of 3 to 64 characters, no spaces")
 	errPwShort    = errors.New("a password of 8 characters at least")
 	errInviteGone = errors.New("the invite is used up")
+	errNoAccount  = errors.New("no such account")
+	errNoPlan     = errors.New("no such plan")
 )
 
 func okLogin(l string) bool {
@@ -210,6 +212,9 @@ func (s *Server) accountData(c *Conn) obj {
 		}
 		return false
 	})
+	if c.account != "" {
+		d["plan"] = s.planData(c.account)
+	}
 	s.sessionInto(c, d)
 	return d
 }
@@ -234,32 +239,59 @@ func (s *Server) onAccountLogin(c *Conn, m *Msg) {
 		c.fail(m, "bad_request", "key_sig")
 		return
 	}
-	if !s.lim.allow("login:"+strings.ToLower(d.Login), loginPerAccount) {
-		c.fail(m, "rate_limited", "credentials")
-		return
-	}
 	var acct *AccountRec
-	s.store.Do(func(st *State) bool {
-		for _, a := range st.Accounts {
-			if strings.EqualFold(a.Login, d.Login) {
-				acct = a
-			}
+	if d.Login == claimLogin { // a claim code from the web page as a one-time password (claim.go)
+		if !s.lim.allow("claim:"+c.ip, claimPerIP) {
+			c.fail(m, "rate_limited", "credentials")
+			return
 		}
-		return false
-	})
-	if acct == nil || !checkPassword(acct.PwHash, d.Password) || acct.Disabled != "" {
-		c.fail(m, "unauthenticated", "credentials")
-		return
+		id := s.takeClaim(d.Password)
+		s.store.Do(func(st *State) bool {
+			if a := st.Accounts[id]; a != nil {
+				x := *a
+				acct = &x
+			}
+			return false
+		})
+		if acct == nil || acct.Disabled != "" || acct.Pending {
+			c.fail(m, "unauthenticated", "credentials")
+			return
+		}
+	} else {
+		if !s.lim.allow("login:"+strings.ToLower(d.Login), loginPerAccount) {
+			c.fail(m, "rate_limited", "credentials")
+			return
+		}
+		s.store.Do(func(st *State) bool {
+			for _, a := range st.Accounts {
+				if strings.EqualFold(a.Login, d.Login) {
+					x := *a
+					acct = &x
+				}
+			}
+			return false
+		})
+		if acct == nil || !checkPassword(acct.PwHash, d.Password) || acct.Disabled != "" || acct.Pending || (acct.Email != "" && !acct.Verified && s.verifyRequired()) {
+			c.fail(m, "unauthenticated", "credentials")
+			return
+		}
 	}
 	lid := make([]byte, 16)
 	npf.Random(lid)
-	owned := ""
+	owned, limited := "", false
 	s.store.Do(func(st *State) bool {
 		a := st.Accounts[acct.ID]
+		if a == nil {
+			return false
+		}
 		if c.role == "node" {
 			r := st.Nodes[strconv.FormatUint(c.number, 10)]
 			if r != nil && r.Owner != "" && r.Owner != a.ID && !d.Takeover {
 				owned = r.Owner
+				return false
+			}
+			if r != nil && r.Owner != a.ID && !s.hostsAllowed(st, a.ID, c.number) { // its plan's max_hosts
+				limited = true
 				return false
 			}
 			if r != nil {
@@ -274,6 +306,10 @@ func (s *Server) onAccountLogin(c *Conn, m *Msg) {
 	})
 	if owned != "" {
 		c.fail(m, "device_owned", "")
+		return
+	}
+	if limited {
+		c.fail(m, "plan_limit", "max_hosts")
 		return
 	}
 	copy(c.signPub[:], sp)
@@ -433,8 +469,7 @@ func (s *Server) onApp(c *Conn, m *Msg) {
 	case "device_list":
 		c.reply(m, obj{"devices": []any{}, "complete": true})
 	case "plan_list":
-		c.reply(m, obj{"plans": []obj{{"level": 0, "name": "free", "monthly_bytes": 0, "relay_kbps": 0, "prices": []any{}}},
-			"level": 0, "pay": false})
+		s.onPlanList(c, m)
 	case "terminal_list":
 		c.reply(m, obj{"ver": 1, "terminals": []any{}})
 	default:

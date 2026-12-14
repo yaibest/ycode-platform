@@ -161,7 +161,7 @@ func TestWebSignupInvite(t *testing.T) {
 	if st, out := m.do("POST", "/api/signup", obj{"login": "new3", "password": "password1"}, nil); st != 200 {
 		t.Fatalf("signup open: %d %v", st, out)
 	}
-	p.s.lim = newLimits() // (sign-up is 5 an hour from one address: this test made as many)
+	p.s.lim.reset() // (sign-up is 5 an hour from one address: this test made as many)
 	if st, out := p.web().do("POST", "/api/signup", obj{"login": "NEW3", "password": "password1"}, nil); st != 409 || errKey(out) != "err_login_taken" {
 		t.Fatalf("login taken: %d %v", st, out)
 	}
