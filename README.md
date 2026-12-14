@@ -13,7 +13,56 @@ It also serves web pages: the users' (their computers, share codes, logins)
 at `/` and the operators' console at `/admin` (see "The web pages").
 Apache-2.0 (see `LICENSE`).
 
-## Run it (one command)
+## Install (one line)
+
+On a Linux server with systemd, as root (a certificate of its own from Let's
+Encrypt, renewed by itself: the name must already point at this server, TCP 443
+open):
+
+```sh
+curl -fsSL https://RELEASES/install.sh | sudo sh -s -- --domain plat.example.com --admin you@example.com
+```
+
+It checks the release's signature (`SHA256SUMS` signed with Ed25519, the public
+key in the script, checked by `openssl`) and every file against `SHA256SUMS`,
+installs `/usr/local/bin/ycode-platform`, a system user, `/var/lib/ycode-platform`
+(0700) and the `ycode-platform` systemd unit, makes the keys, the first
+administrator (its password printed once) and prints the link for ycode. The
+same line again upgrades. Other ways: `--public HOST --no-tls` (a TLS proxy in
+front), `--public HOST --cert C.pem --key K.pem`, `--serve-args "..."` (more for
+`serve`), `--uninstall` (the data is kept).
+
+With Docker (`compose.yaml` the same):
+
+```sh
+docker run -d --name ycode-platform --restart unless-stopped -v ycode-platform:/data \
+    -p 443:443 -p 3478:3478/udp -e YCP_DOMAIN=plat.example.com -e YCP_ADMIN=you@example.com IMAGE
+docker logs ycode-platform        # the first administrator's password, once
+```
+
+The settings come by the environment: `YCP_DOMAIN`, `YCP_PUBLIC`, `YCP_ADMIN`,
+`YCP_NO_TLS=1`, `YCP_DEV_TLS=1`, `YCP_ACME_EMAIL`; a relay server's `YCP_JOIN`,
+`YCP_CONTROL`, `YCP_PUBLIC`, `YCP_REGION`.
+
+**Relay servers**: the console's "add relay server" gives two lines with the join
+token. The Linux one takes the script and the program from the platform itself
+(`/install.sh`, `/install/`; its HTTPS is the trust, the checksums catch a broken
+download), finds the machine's public address (`/api/whoami`) and installs the
+`ycode-relay` unit, the token in `/etc/ycode-platform/ycode-relay.env` (0640, not
+on a command line):
+
+```sh
+curl -fsSL https://plat.example.com/install.sh | sudo sh -s -- relay --token ID.SECRET
+```
+
+**Releases**: `deploy/build-release.sh OUT VERSION KEY.pem BASE_URL` builds
+linux/amd64 and linux/arm64, `SHA256SUMS`, its signature, and the `install.sh`
+with that base and key. Keep `KEY.pem` (`openssl genpkey -algorithm ed25519`)
+secret. ycode's `tools/orb-e2e.sh` installs from such a release (a key of its run)
+on OrbStack machines, a relay server by the console's line, refuses a release
+changed after signing, and runs the image.
+
+## Run it by hand
 
 ```sh
 go build -o ycode-platform ./cmd/ycode-platform
@@ -26,7 +75,7 @@ with the UDP relay at `platform.example.com:3478`, then serves:
 
 | Port | What |
 |---|---|
-| TCP 443 (`--listen`) | WSS: signaling at `/sig` (Noise XK inside), the WS relay at `/relay`; the web pages and their API (`/`, `/admin`, `/api`) |
+| TCP 443 (`--listen`) | WSS: signaling at `/sig` (Noise XK inside), the WS relay at `/relay`; the web pages and their API (`/`, `/admin`, `/api`); `/install.sh` and `/install/` for relay servers |
 | UDP 3478 (`--udp`, default `:<udp-port>`) | the UDP relay |
 
 Then give ycode the platform config (the same file on the host and on the device):
@@ -36,17 +85,6 @@ Then give ycode the platform config (the same file on the host and on the device
 ./ycode-platform config --data ./data --link     # ycode://platform/<base64url of that JSON>
 ```
 
-With Docker:
-
-```sh
-docker build -t ycode-platform .
-docker run -d -v ycode-platform:/data -p 443:443/tcp -p 3478:3478/udp ycode-platform \
-    serve --data /data --listen :443 --public platform.example.com --dev-tls
-```
-
-(The Dockerfile has not been built in this repository's tests; the binary it
-builds is the one the tests use.)
-
 ### TLS
 
 libnpf does not verify the server's TLS certificate (libnpf security.md 7.1):
@@ -54,7 +92,8 @@ the security is the Noise XK handshake inside, against the server key in the
 signed server list. So `--dev-tls` (a self-signed certificate made at start)
 is safe for ycode; `--cert FILE --key FILE` with a real certificate only makes the
 server look like an ordinary website. **The web pages need a real certificate**
-(browsers refuse a self-signed one): give `--cert`/`--key`, or run `--no-tls`
+(browsers refuse a self-signed one): give `--domain NAME` (Let's Encrypt by
+ACME tls-alpn-01 on the same port, kept in `data/acme`), `--cert`/`--key`, or run `--no-tls`
 behind a proxy that has one (Caddy, nginx). `--no-tls` serves plain `ws://` for a
 TLS-terminating proxy in front (then `init --no-tls` so the list says `ws://`,
 or keep `wss://` in the list and let the proxy terminate it).
@@ -70,9 +109,10 @@ or keep `wss://` in the list and let the proxy terminate it).
 | `model-cred --data DIR` | the model credential `NPFV2...` alone |
 | `account add --data DIR --login LOGIN --password PW [--name NAME] [--admin]` | an account (works while `serve` runs: the server reads the file again); `--admin`: it may use the console |
 | `account admin --data DIR LOGIN on\|off` | give or take the console |
+| `version` | the release it is |
 | `relay --join ID.SECRET --control wss://PLATFORM/node --public HOST [--listen ADDR] [--port N] [--udp ADDR] [--udp-port N] [--region R] [--capacity N] [TLS]` | a relay server on another machine (the console's 中转服务器 page makes the join token) |
 
-Policy flags of `serve`: `--share-needs-owner` (default `true`: a host makes
+More of `serve`: `--domain NAME` (a certificate from Let's Encrypt), `--acme-email`, `--admin EMAIL` (with no account yet: an administrator, its password logged once), `--image` (the image the console's relay line names). Policy flags of `serve`: `--share-needs-owner` (default `true`: a host makes
 share codes only when an account is its owner; ycode's design),
 `--relay-needs-owner` (default `false`: everyone gets relays, the one free
 tier), `--redirect ID` (every login is told to move to server `ID`;

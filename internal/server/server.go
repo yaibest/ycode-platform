@@ -17,10 +17,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"golang.org/x/crypto/acme/autocert"
 )
 
 // Config is what serve takes from its command line.
@@ -30,9 +32,13 @@ type Config struct {
 	UDPListen []string
 	CertFile  string
 	KeyFile   string
-	DevTLS    bool // a self-signed certificate made at start (libnpf does not verify TLS: security.md 7.1)
-	NoTLS     bool // plain ws:// (behind a TLS-terminating proxy)
-	Redirect  int  // tests and maintenance: send every login a redirect to this server id
+	DevTLS    bool   // a self-signed certificate made at start (libnpf does not verify TLS: security.md 7.1)
+	NoTLS     bool   // plain ws:// (behind a TLS-terminating proxy)
+	Domain    string // a certificate for this name from Let's Encrypt (ACME tls-alpn-01 on this listener), renewed by itself
+	ACMEEmail string // the ACME account's contact (optional)
+	Image     string // the container image the console's relay command names (install.go)
+	Admin     string // a first administrator made at start when there is no account (its password logged once)
+	Redirect  int    // tests and maintenance: send every login a redirect to this server id
 	// policy
 	ShareNeedsOwner bool   // share codes only for a node with an owner account (ycode: yes)
 	RelayNeedsOwner bool   // relays only when the callee has an owner account (off: everyone, one free tier)
@@ -108,6 +114,7 @@ func pathOf(u, def string) string {
 
 // Start listens (TCP and UDP) and serves in the background.
 func (s *Server) Start() error {
+	s.firstAdmin()
 	for _, a := range s.cfg.UDPListen {
 		if err := s.relay.listenUDP(a); err != nil {
 			return err
@@ -117,6 +124,7 @@ func (s *Server) Start() error {
 	mux.HandleFunc(pathOf(s.keys.URL, "/sig"), s.serveSig)
 	mux.HandleFunc(pathOf(s.keys.RelayWS, "/relay"), s.relay.serveWS)
 	mux.HandleFunc("/node", s.relay.serveNode)
+	installRoutes(s, mux)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok\n")) })
 	s.web = newWeb(s)
 	s.web.routes(mux)
@@ -125,14 +133,22 @@ func (s *Server) Start() error {
 	if err != nil {
 		return err
 	}
-	if !s.cfg.NoTLS {
+	switch {
+	case s.cfg.NoTLS:
+	case s.cfg.Domain != "": // ACME: the challenge answered on this same port (tls-alpn-01), no :80 needed
+		m := &autocert.Manager{Prompt: autocert.AcceptTOS, HostPolicy: autocert.HostWhitelist(s.cfg.Domain),
+			Cache: autocert.DirCache(filepath.Join(s.cfg.Data, "acme")), Email: s.cfg.ACMEEmail}
+		tc := m.TLSConfig()
+		tc.MinVersion = tls.VersionTLS12
+		ln = tls.NewListener(ln, tc)
+	default:
 		var cert tls.Certificate
 		if s.cfg.CertFile != "" {
 			cert, err = tls.LoadX509KeyPair(s.cfg.CertFile, s.cfg.KeyFile)
 		} else if s.cfg.DevTLS {
 			cert, err = selfSigned()
 		} else {
-			err = errors.New("TLS: give --cert and --key, --dev-tls or --no-tls")
+			err = errors.New("TLS: give --domain, --cert and --key, --dev-tls or --no-tls")
 		}
 		if err != nil {
 			ln.Close()

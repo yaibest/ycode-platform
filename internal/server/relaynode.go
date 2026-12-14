@@ -462,8 +462,19 @@ func (w *web) adminNodeNew(q *req) {
 	})
 	w.did(q, "node_new", id)
 	ctl := strings.Replace(w.s.keys.URL, "/sig", "/node", 1)
-	q.ok(obj{"id": id, "token": token, "command": "ycode-platform relay --join " + token + " --control " + ctl +
-		" --public <THIS-HOST> --listen :443 --udp :3478 --dev-tls"}) // (the token: in this answer only)
+	base := w.s.publicBase()
+	region := ""
+	if d.Region != "" {
+		region = " --region " + d.Region
+	}
+	// (the token: in this answer only. The Linux line takes the script and the program from this platform; the
+	// container's gets the token by its environment, and its address must be filled in)
+	q.ok(obj{"id": id, "token": token,
+		"linux": "curl -fsSL " + base + "/install.sh | sudo sh -s -- relay --token " + token + region,
+		"docker": "docker run -d --name ycode-relay --restart unless-stopped -p 443:443 -p 3478:3478/udp -e YCP_JOIN=" + token +
+			" -e YCP_CONTROL=" + ctl + " -e YCP_PUBLIC=<THIS-HOST>" + map[bool]string{true: " -e YCP_REGION=" + d.Region, false: ""}[d.Region != ""] +
+			" " + map[bool]string{true: w.s.cfg.Image, false: "ycode-platform"}[w.s.cfg.Image != ""] + " relay --dev-tls",
+		"command": "ycode-platform relay --join " + token + " --control " + ctl + " --public <THIS-HOST> --listen :443 --udp :3478 --dev-tls"})
 }
 
 func (w *web) adminNodeOp(q *req) {

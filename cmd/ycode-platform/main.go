@@ -47,6 +47,17 @@ Policy: --share-needs-owner (default true), --relay-needs-owner (default false),
 The web pages: the users' at /, the console at /admin (an account with --admin).
 `
 
+// version: the release's (deploy/build-release.sh: -ldflags "-X main.version=...")
+var version = "dev"
+
+// env: a flag's default from the environment (the container's and the systemd unit's settings)
+func env(name, def string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return def
+}
+
 func die(f string, a ...any) {
 	fmt.Fprintf(os.Stderr, "ycode-platform: "+f+"\n", a...)
 	os.Exit(1)
@@ -72,6 +83,8 @@ func main() {
 		account(os.Args[2:])
 	case "relay":
 		relayNode(os.Args[2:])
+	case "version", "--version":
+		fmt.Println(version)
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 	default:
@@ -134,7 +147,7 @@ func makeKeys(dir string, o *initOpts) *server.Keys {
 
 func initFlags(fs *flag.FlagSet, o *initOpts) {
 	fs.StringVar(&o.name, "name", "ycode platform", "the platform's name (shown in ycode)")
-	fs.StringVar(&o.public, "public", "", "the host name or IP the nodes reach this server at")
+	fs.StringVar(&o.public, "public", env("YCP_PUBLIC", ""), "the host name or IP the nodes reach this server at (YCP_PUBLIC)")
 	fs.IntVar(&o.port, "port", 443, "the public TCP port (signaling and the WS relay)")
 	fs.IntVar(&o.udp, "udp-port", 3478, "the public UDP port of the relay (0: no UDP relay)")
 }
@@ -161,12 +174,16 @@ func serve(args []string) {
 	udp := fs.String("udp", "", "UDP relay addresses to listen on, comma-separated (default :UDP-PORT when the keys name a UDP relay)")
 	fs.StringVar(&cfg.CertFile, "cert", "", "TLS certificate (PEM)")
 	fs.StringVar(&cfg.KeyFile, "key", "", "TLS key (PEM)")
-	fs.BoolVar(&cfg.DevTLS, "dev-tls", false, "a self-signed TLS certificate")
-	fs.BoolVar(&cfg.NoTLS, "no-tls", false, "plain ws:// (behind a TLS-terminating proxy)")
+	fs.BoolVar(&cfg.DevTLS, "dev-tls", env("YCP_DEV_TLS", "") == "1", "a self-signed TLS certificate (YCP_DEV_TLS=1)")
+	fs.BoolVar(&cfg.NoTLS, "no-tls", env("YCP_NO_TLS", "") == "1", "plain ws:// (behind a TLS-terminating proxy; YCP_NO_TLS=1)")
 	fs.IntVar(&cfg.Redirect, "redirect", 0, "tests, maintenance: tell every node logging in to move to this server id")
 	fs.BoolVar(&cfg.ShareNeedsOwner, "share-needs-owner", true, "share codes only for hosts with an owner account")
 	fs.BoolVar(&cfg.RelayNeedsOwner, "relay-needs-owner", false, "relays only to hosts with an owner account")
 	fs.StringVar(&cfg.Signup, "signup", "invite", "web sign-up when the console has not set it: off, invite, open")
+	fs.StringVar(&cfg.Domain, "domain", env("YCP_DOMAIN", ""), "a certificate for this name from Let's Encrypt, renewed by itself (YCP_DOMAIN; implies --public)")
+	fs.StringVar(&cfg.ACMEEmail, "acme-email", env("YCP_ACME_EMAIL", ""), "the Let's Encrypt account's contact (optional)")
+	fs.StringVar(&cfg.Admin, "admin", env("YCP_ADMIN", ""), "with no account yet: make this administrator, its password logged once (YCP_ADMIN)")
+	fs.StringVar(&cfg.Image, "image", env("YCP_IMAGE", "ycode-platform"), "the container image the console's relay command names")
 	fs.IntVar(&cfg.LocalRelayCap, "relay-capacity", 1000, "sessions this server relays itself when relay nodes are there to choose from (0: only the nodes)")
 	initFlags(fs, &o)
 	fs.Parse(args)
@@ -174,6 +191,9 @@ func serve(args []string) {
 		die("serve needs --data")
 	}
 	o.noTLS = cfg.NoTLS
+	if cfg.Domain != "" && o.public == "" {
+		o.public = cfg.Domain
+	}
 	if _, err := os.Stat(filepath.Join(cfg.Data, "keys.json")); os.IsNotExist(err) {
 		if o.public == "" {
 			die("no keys in %s: give --public HOST to make them (or run init)", cfg.Data)
@@ -302,9 +322,9 @@ func relayNode(args []string) {
 	fs := flag.NewFlagSet("relay", flag.ExitOnError)
 	var c server.NodeConfig
 	udp := fs.String("udp", ":3478", "UDP addresses to listen on, comma-separated (\"-\": no UDP relay)")
-	fs.StringVar(&c.Join, "join", "", "the join token from the console")
-	fs.StringVar(&c.Control, "control", "", "the platform's node endpoint (wss://HOST:PORT/node)")
-	fs.StringVar(&c.Public, "public", "", "this node's host name or IPv4 address, as devices reach it")
+	fs.StringVar(&c.Join, "join", env("YCP_JOIN", ""), "the join token from the console (YCP_JOIN: better than the command line, which others see)")
+	fs.StringVar(&c.Control, "control", env("YCP_CONTROL", ""), "the platform's node endpoint (wss://HOST:PORT/node; YCP_CONTROL)")
+	fs.StringVar(&c.Public, "public", env("YCP_PUBLIC", ""), "this node's host name or IPv4 address, as devices reach it (YCP_PUBLIC)")
 	fs.StringVar(&c.Listen, "listen", ":443", "the TCP address of the WS relay")
 	fs.IntVar(&c.TCPPort, "port", 443, "the public TCP port")
 	fs.IntVar(&c.UDPPort, "udp-port", 3478, "the public UDP port")
@@ -312,7 +332,7 @@ func relayNode(args []string) {
 	fs.StringVar(&c.KeyFile, "key", "", "TLS key (PEM)")
 	fs.BoolVar(&c.DevTLS, "dev-tls", false, "a self-signed TLS certificate")
 	fs.BoolVar(&c.NoTLS, "no-tls", false, "plain ws:// (behind a TLS proxy)")
-	fs.StringVar(&c.Region, "region", "", "a region label shown in the console")
+	fs.StringVar(&c.Region, "region", env("YCP_REGION", ""), "a region label shown in the console (YCP_REGION)")
 	fs.IntVar(&c.Capacity, "capacity", 1000, "sessions this node takes")
 	fs.Parse(args)
 	if c.Join == "" || c.Control == "" || c.Public == "" {

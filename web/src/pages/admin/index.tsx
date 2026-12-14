@@ -27,7 +27,7 @@ import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 
@@ -636,13 +636,14 @@ export function Servers() {
   const act = useActionToast()
   const [open, setOpen] = useState(false)
   const [f, setF] = useState({ name: '', region: '' })
-  const [made, setMade] = useState<{ token: string; command: string } | null>(null)
+  type Made = { token: string; command: string; linux: string; docker: string }
+  const [made, setMade] = useState<Made | null>(null)
   const r = useQuery({ queryKey: ['nodes'], queryFn: () => get<{ nodes: RelayNode[]; local: { allocs: number; udp: string[] | null; ws: string; capacity: number }; control: string }>('/admin/nodes'), refetchInterval: 10_000 })
   const refresh = () => qc.invalidateQueries({ queryKey: ['nodes'] })
   const add = async (e: FormEvent) => {
     e.preventDefault()
-    let res: { token: string; command: string } | null = null
-    if (await act(async () => { res = await post<{ token: string; command: string }>('/admin/nodes', f) }, t('ok_created'))) { setMade(res); refresh() }
+    let res: Made | null = null
+    if (await act(async () => { res = await post<Made>('/admin/nodes', f) }, t('ok_created'))) { setMade(res); refresh() }
   }
   return (
     <>
@@ -654,7 +655,12 @@ export function Servers() {
               <div className="flex min-w-0 flex-col gap-4">
                 <DialogHeader><DialogTitle>{t('node_made')}</DialogTitle><DialogDescription>{t('node_made_p')}</DialogDescription></DialogHeader>
                 <Field><FieldLabel>{t('join_token')}</FieldLabel><CopyField value={made.token} /></Field>
-                <Field><FieldLabel>{t('run_on_node')}</FieldLabel><CopyField value={made.command} /><FieldDescription>{t('run_on_node_p')}</FieldDescription></Field>
+                <Tabs defaultValue="linux" className="min-w-0">
+                  <TabsList><TabsTrigger value="linux">{t('install_linux')}</TabsTrigger><TabsTrigger value="docker">Docker</TabsTrigger><TabsTrigger value="manual">{t('install_manual')}</TabsTrigger></TabsList>
+                  <TabsContent value="linux"><Field><CopyField value={made.linux} /><FieldDescription>{t('install_linux_p')}</FieldDescription></Field></TabsContent>
+                  <TabsContent value="docker"><Field><CopyField value={made.docker} /><FieldDescription>{t('install_docker_p')}</FieldDescription></Field></TabsContent>
+                  <TabsContent value="manual"><Field><CopyField value={made.command} /><FieldDescription>{t('run_on_node_p')}</FieldDescription></Field></TabsContent>
+                </Tabs>
               </div>
             ) : (
               <form onSubmit={add} className="flex flex-col gap-4">
