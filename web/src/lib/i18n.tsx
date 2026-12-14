@@ -60,6 +60,11 @@ const en = {
   on_host: 'On the computer', on_host_p: 'In YCode, as below.', claim_step1: 'Import this platform (Settings › Devices & remote › Platform, or the command line):',
   claim_step2: 'Turn remote on and enter the code there, or run:', claim_step3: 'The computer appears here within seconds.',
   login_way_t: 'Log in on the computer', login_way_p: 'Or log in with your account in YCode on the computer itself:',
+  browser_way: 'Easiest: in YCode on the computer, Settings › Devices & remote › "Log in with the browser" (or ycode remote link) opens this site; allow it here.',
+  link_t: 'Add this computer to your account?', link_p: 'YCode on a computer asked to join your account. Allow it only if you started this yourself.',
+  link_code: 'Check that YCode shows the same code', link_name: 'Computer', link_from: 'From', link_asked: 'Asked',
+  link_allow: 'Allow', link_deny: 'Deny', link_done_t: 'Allowed', link_done_p: 'The computer joins your account within seconds; it will be listed under Computers.',
+  link_denied_t: 'Denied', link_denied_p: 'The computer was told no. You can close this page.', link_none: 'No link to answer here: open the page YCode opened.',
   // shares
   shares_p: 'Codes your computers made to let a device pair. Only the first part is shown: the rest never reaches the platform.',
   no_shares: 'No live share codes', no_shares_p: 'Make one on a computer in YCode (Settings › Devices & remote).', void: 'Void',
@@ -147,6 +152,7 @@ const en = {
   err_mail_off: 'No mail server is set up.', err_mail_failed: 'The mail could not be sent.', err_free_plan: 'The free plan cannot be deleted.',
   err_plan_busy: 'Accounts are on this plan.', err_until: 'The end date is in the past.', err_no_plan: 'No such plan.',
   err_plan_limit: "Your plan's computer limit is reached.",
+  err_link_gone: 'This request is gone: it expired (10 minutes) or was answered. Start again in YCode.',
 }
 
 type Key = keyof typeof en
@@ -202,6 +208,11 @@ const zh: Record<Key, string> = {
   on_host: '在那台电脑上', on_host_p: '在 YCode 里按下面做。', claim_step1: '导入这个平台（设置 › 设备与远程 › 平台，或者命令行）：',
   claim_step2: '开启远程，在那里输入这个码，或者运行：', claim_step3: '几秒内电脑就会出现在这里。',
   login_way_t: '在那台电脑上登录', login_way_p: '也可以直接在那台电脑的 YCode 里用你的账号登录：',
+  browser_way: '最简单：在那台电脑的 YCode 里，设置 › 设备与远程 › “在浏览器里登录”（或运行 ycode remote link），会打开本站，在这里允许即可。',
+  link_t: '把这台电脑加到你的账号？', link_p: '一台电脑上的 YCode 请求加入你的账号。只有是你自己发起的才允许。',
+  link_code: '核对 YCode 里显示的是同一个码', link_name: '电脑', link_from: '来自', link_asked: '请求时间',
+  link_allow: '允许', link_deny: '拒绝', link_done_t: '已允许', link_done_p: '电脑几秒内加入你的账号，之后会出现在“电脑”里。',
+  link_denied_t: '已拒绝', link_denied_p: '已告诉那台电脑不行。可以关掉这个页面了。', link_none: '这里没有要回答的请求：请打开 YCode 打开的那个页面。',
   shares_p: '你的电脑生成的、让设备配对用的码。这里只显示前一段，后面的部分平台本来就没有。',
   no_shares: '没有有效的分享码', no_shares_p: '在电脑的 YCode 里生成（设置 › 设备与远程）。', void: '作废',
   void_t: '作废这个分享码？', void_p: '设备不能再用它配对。',
@@ -275,6 +286,7 @@ const zh: Record<Key, string> = {
   err_mail_off: '还没有配置发信服务器。', err_mail_failed: '邮件没能发出。', err_free_plan: '免费套餐不能删除。',
   err_plan_busy: '还有账号在用这个套餐。', err_until: '到期时间已经过去了。', err_no_plan: '没有这个套餐。',
   err_plan_limit: '已经达到你的套餐的电脑数上限。',
+  err_link_gone: '这个请求已经没有了：过期了（10 分钟）或已经回答过。请在 YCode 里重新发起。',
 }
 
 export type Lang = 'en' | 'zh'

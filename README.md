@@ -94,7 +94,7 @@ needed to build them, never to run the platform.
 |---|---|---|
 | everyone | `/` | what the platform is, its link for ycode, the plans |
 | everyone | `/login`, `/signup`, `/forgot`, `/reset`, `/verify` | logging in (by login or email), signing up, the password by email, the email's verification |
-| a user | `/app` | a sidebar app: an overview (plan, traffic this month, computers online), computers (rename, take out), **add a computer** (a claim code), share codes, the plan (traffic history, the plans, the subscriptions), security (password, web sessions, where they are logged in), settings |
+| a user | `/app` | a sidebar app: an overview (plan, traffic this month, computers online), computers (rename, take out), **add a computer** (a claim code; `/app/link`: a computer's browser login allowed or denied), share codes, the plan (traffic history, the plans, the subscriptions), security (password, web sessions, where they are logged in), settings |
 | an admin | `/admin` | the console: the numbers now, accounts (by status: pending, disabled, admins; approve, reject, verify, reset the password, a plan), devices, invites, plans (traffic, relay speed, computers, prices), subscriptions, relay servers (add, join token, disable), calls, sign-up settings (mode, email verification, approval, email domains, the default plan, the proof-of-work check, SMTP and a test mail), platform settings, the audit log |
 
 **Plans** (libnpf's 流量额度): a plan has a monthly traffic quota, a relay
@@ -107,7 +107,13 @@ relays slow to 128 kbit/s and new calls get `quota`. Speed is a token bucket
 (2 s burst); a datagram over it waits at most 250 ms, else it is dropped. An
 ended plan falls back to the free one (level 0) and is logged as `expired`.
 
-**Adding a computer**: the account page makes a claim code
+**Adding a computer**: by the browser, YCode's "Log in with the browser" (or
+`ycode remote link`) asks `POST /api/link/start` (no session) for a device
+code (its secret, kept hashed) and a user code, and opens `/app/link?code=…`:
+the user, logged in, sees which computer asks (its name, address, time),
+compares the code and allows it; YCode polls `POST /api/link/poll` and is
+handed a claim code. Links last 10 minutes, in memory only, rate limited by
+address, 2000 at once. Or by hand: the account page makes a claim code
 (`XXXX-XXXX-XXXX`, 15 minutes, one use, kept hashed); on the host,
 `ycode remote claim CODE` (an `account_login` with login `#claim`) makes the
 account its owner, within the plan's number of computers.

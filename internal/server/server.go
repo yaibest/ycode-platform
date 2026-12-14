@@ -62,6 +62,7 @@ type Server struct {
 	web   *web
 	quota *quotas
 	pow   *powState
+	links *links // adding a computer by the browser (links.go)
 	http  *http.Server
 	ln    net.Listener
 	done  chan struct{}
@@ -81,7 +82,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, keys: k, store: st, log: cfg.Log, nodes: map[uint64]*Conn{},
 		clients: map[[32]byte]*Conn{}, calls: map[string]*Call{}, perIP: map[string]int{},
-		replace: map[uint64][]int64{}, lim: newLimits(), quota: newQuotas(), pow: newPow(), done: make(chan struct{})}
+		replace: map[uint64][]int64{}, lim: newLimits(), quota: newQuotas(), pow: newPow(), links: newLinks(), done: make(chan struct{})}
 	if k.ServerList == "" {
 		k.SignList()
 		if err := k.Save(cfg.Data); err != nil {
@@ -220,6 +221,7 @@ func (s *Server) sweep() {
 			s.planCheck()
 			s.tokensSweep()
 			s.pow.sweep()
+			s.links.sweep()
 		}
 	}
 }

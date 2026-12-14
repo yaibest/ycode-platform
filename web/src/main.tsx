@@ -18,8 +18,8 @@ import { Forgot, Landing, Login, NotFound, Reset, Signup, Verify } from '@/pages
 // the account's and the console's pages load when first opened (the charts are large)
 const appPage = (name: string) => lazy(() => import('@/pages/app').then(m => ({ default: (m as unknown as Record<string, ComponentType>)[name] })))
 const adminPage = (name: string) => lazy(() => import('@/pages/admin').then(m => ({ default: (m as unknown as Record<string, ComponentType>)[name] })))
-const [Overview, Computers, AddComputer, Shares, PlanPage, Security, SettingsPage] =
-  ['Overview', 'Computers', 'AddComputer', 'Shares', 'PlanPage', 'Security', 'SettingsPage'].map(appPage)
+const [Overview, Computers, AddComputer, Shares, PlanPage, Security, SettingsPage, LinkPage] =
+  ['Overview', 'Computers', 'AddComputer', 'Shares', 'PlanPage', 'Security', 'SettingsPage', 'LinkPage'].map(appPage)
 const [Dashboard, Devices, DeviceDetail, Accounts, AccountDetail, Plans, Subscriptions, Invites, Servers, Calls, RegistrationSettings, PlatformSettings, AuditPage] =
   ['Dashboard', 'Devices', 'DeviceDetail', 'Accounts', 'AccountDetail', 'Plans', 'Subscriptions', 'Invites', 'Servers', 'Calls', 'RegistrationSettings', 'PlatformSettings', 'AuditPage'].map(adminPage)
 const page = (C: ComponentType) => <Suspense fallback={<Skeleton className="h-64 w-full" />}><C /></Suspense>
@@ -43,7 +43,7 @@ function NeedUser({ children }: { children: ReactNode }) {
   const me = useMe()
   const loc = useLocation()
   if (me.isPending) return <Loading />
-  if (!me.data?.user) return <Navigate to={`/login?next=${encodeURIComponent(loc.pathname)}`} replace />
+  if (!me.data?.user) return <Navigate to={`/login?next=${encodeURIComponent(loc.pathname + loc.search)}`} replace />
   return <>{children}</>
 }
 
@@ -64,7 +64,7 @@ function UserApp() {
     { items: [{ to: '/app', label: t('nav_overview'), icon: LayoutDashboardIcon, end: true }] },
     { label: t('nav_g_computers'), items: [
       { to: '/app/computers', label: t('nav_computers'), icon: LaptopIcon },
-      { to: '/app/add', label: t('nav_add'), icon: PlusCircleIcon },
+      { to: '/app/add', label: t('nav_add'), icon: PlusCircleIcon, also: ['/app/link'] },
       { to: '/app/shares', label: t('nav_shares'), icon: ShareIcon },
     ] },
     { label: t('nav_g_account'), items: [
@@ -118,6 +118,7 @@ const router = createBrowserRouter([
       { index: true, element: page(Overview) },
       { path: 'computers', element: page(Computers) },
       { path: 'add', element: page(AddComputer) },
+      { path: 'link', element: page(LinkPage) },
       { path: 'shares', element: page(Shares) },
       { path: 'plan', element: page(PlanPage) },
       { path: 'security', element: page(Security) },

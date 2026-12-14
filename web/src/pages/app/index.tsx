@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts'
 import {
-  ActivityIcon, ClockIcon, KeyRoundIcon, LaptopIcon, MonitorIcon, MoreHorizontalIcon, PencilIcon, PlusIcon, QrCodeIcon,
+  ActivityIcon, CheckCircle2Icon, ClockIcon, GlobeIcon, XCircleIcon, KeyRoundIcon, LaptopIcon, MonitorIcon, MoreHorizontalIcon, PencilIcon, PlusIcon, QrCodeIcon,
   RefreshCwIcon, ShareIcon, Trash2Icon, WifiIcon,
 } from 'lucide-react'
 import { get, post, useMe, type AccountData, type AccountPlan, type Device } from '@/lib/api'
@@ -238,6 +238,7 @@ export function AddComputer() {
   return (
     <>
       <PageHeader eyebrow={t('nav_add')} title={t('add_computer')} description={t('add_p')} />
+      <Alert className="mb-4"><GlobeIcon /><AlertDescription>{t('browser_way')}</AlertDescription></Alert>
       <Tabs defaultValue="code">
         <TabsList>
           <TabsTrigger value="code"><QrCodeIcon />{t('by_code')}</TabsTrigger>
@@ -529,6 +530,63 @@ export function SettingsPage() {
           <Button variant={lang === 'en' ? 'default' : 'outline'} onClick={() => setLang('en')}>English</Button>
           <Button variant={lang === 'zh' ? 'default' : 'outline'} onClick={() => setLang('zh')}>中文</Button>
         </CardContent>
+      </Card>
+    </>
+  )
+}
+
+type LinkInfo = { user_code: string; name: string; host: string; ip: string; created: number; expires: number }
+
+/** /app/link?code=XXXX-XXXX: the page YCode opens to add its computer; the user compares the code and allows it */
+export function LinkPage() {
+  const { t } = useI18n()
+  const code = new URLSearchParams(window.location.search).get('code') ?? ''
+  const info = useQuery({ queryKey: ['link', code], queryFn: () => get<LinkInfo>(`/account/link/${encodeURIComponent(code)}`), enabled: !!code, retry: false })
+  const [answer, setAnswer] = useState<'allowed' | 'denied' | null>(null)
+  const act = useMutation({
+    mutationFn: (approve: boolean) => post(`/account/link/${encodeURIComponent(code)}`, { approve }),
+    onSuccess: (_, approve) => setAnswer(approve ? 'allowed' : 'denied'),
+  })
+  const x = info.data
+  return (
+    <>
+      <PageHeader eyebrow={t('nav_add')} title={t('link_t')} description={t('link_p')} />
+      <Card className="max-w-xl">
+        {answer ? (
+          <CardContent>
+            <Alert>
+              {answer === 'allowed' ? <CheckCircle2Icon /> : <XCircleIcon />}
+              <AlertTitle>{t(answer === 'allowed' ? 'link_done_t' : 'link_denied_t')}</AlertTitle>
+              <AlertDescription>{t(answer === 'allowed' ? 'link_done_p' : 'link_denied_p')}</AlertDescription>
+            </Alert>
+          </CardContent>
+        ) : !code ? (
+          <CardContent><EmptyState icon={GlobeIcon} title={t('link_none')} /></CardContent>
+        ) : info.isPending ? (
+          <CardContent><Skeleton className="h-48 w-full" /></CardContent>
+        ) : info.error ? (
+          <CardContent><ErrorAlert error={info.error} /></CardContent>
+        ) : x && (
+          <>
+            <CardHeader>
+              <CardDescription>{t('link_code')}</CardDescription>
+              <CardTitle className="font-mono text-3xl tracking-[.18em] sm:text-4xl">{x.user_code}</CardTitle>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-4">
+              {act.error && <ErrorAlert error={act.error} />}
+              <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+                <dt className="text-muted-foreground">{t('link_name')}</dt>
+                <dd className="flex min-w-0 items-center gap-2 truncate"><LaptopIcon className="size-4 flex-none text-muted-foreground" />{x.name || x.host || '—'}{x.name && x.host && <span className="truncate text-muted-foreground">{x.host}</span>}</dd>
+                <dt className="text-muted-foreground">{t('link_from')}</dt><dd className="font-mono">{x.ip}</dd>
+                <dt className="text-muted-foreground">{t('link_asked')}</dt><dd>{ago(x.created, t)} · {t('expires_in')} <Countdown until={x.expires} /></dd>
+              </dl>
+            </CardContent>
+            <CardFooter className="gap-2">
+              <Button onClick={() => act.mutate(true)} disabled={act.isPending}>{act.isPending && act.variables ? <Spinner data-icon="inline-start" /> : <CheckCircle2Icon data-icon="inline-start" />}{t('link_allow')}</Button>
+              <Button variant="outline" onClick={() => act.mutate(false)} disabled={act.isPending}>{t('link_deny')}</Button>
+            </CardFooter>
+          </>
+        )}
       </Card>
     </>
   )

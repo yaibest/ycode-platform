@@ -17,7 +17,7 @@ import {
   SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarRail, SidebarTrigger, useSidebar,
 } from '@/components/ui/sidebar'
 
-export type NavItem = { to: string; label: string; icon: ComponentType; end?: boolean; badge?: ReactNode }
+export type NavItem = { to: string; label: string; icon: ComponentType; end?: boolean; badge?: ReactNode; also?: string[] }   // also: pages under it in the top bar
 export type NavGroup = { label?: string; items: NavItem[] }
 
 export function initials(name: string) {
@@ -106,7 +106,7 @@ export function AppShell({ groups, console: inConsole = false, aside }: { groups
   const { t } = useI18n()
   const loc = useLocation()
   const all = groups.flatMap(g => g.items)
-  const current = [...all].sort((a, b) => b.to.length - a.to.length).find(i => loc.pathname === i.to || loc.pathname.startsWith(i.to + '/'))
+  const current = [...all].sort((a, b) => b.to.length - a.to.length).find(i => loc.pathname === i.to || i.also?.includes(loc.pathname) || (!i.end && loc.pathname.startsWith(i.to + '/')))
   return (
     <SidebarProvider>
       <Sidebar collapsible="icon" variant="inset">

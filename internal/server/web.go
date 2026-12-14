@@ -92,6 +92,7 @@ func (w *web) routes(mux *http.ServeMux) {
 	h("POST /api/admin/settings", w.admin(w.adminSettingsPost))
 	h("GET /api/admin/audit", w.admin(w.adminAudit))
 	w.moreRoutes(h)
+	w.linkRoutes(h)
 	w.nodeRoutes(h)
 	mux.Handle("/api/", w.headers(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		jsonErr(rw, http.StatusNotFound, "err_not_found")

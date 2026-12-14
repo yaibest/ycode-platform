@@ -406,3 +406,76 @@ func TestRelayNode(t *testing.T) {
 	cancel()
 	wg.Wait()
 }
+
+// TestLink: adding a computer by the browser: YCode starts a link (no session), polls; the user, logged in, sees it by
+// its code and allows it; the poll hands the claim code once, which logs the host in as the account's. Denied and
+// unknown codes are told so.
+func TestLink(t *testing.T) {
+	p := newPlat(t, nil)
+	uid, _ := AddAccount(p.dir, "owner", "", "password1", false)
+	host := p.web() // the host's requests: no session, no Origin
+	st, out := host.do("POST", "/api/link/start", obj{"name": "build box\x07", "host": "box.local"}, nil)
+	dev, _ := out["device_code"].(string)
+	ucode, _ := out["user_code"].(string)
+	if st != 200 || len(dev) < 40 || len(ucode) != 9 || !strings.HasSuffix(out["url"].(string), "/app/link?code="+ucode) {
+		t.Fatalf("start: %d %v", st, out)
+	}
+	poll := func(code string) map[string]any { _, o := host.do("POST", "/api/link/poll", obj{"device_code": code}, nil); return o }
+	if s := poll(dev)["status"]; s != "pending" {
+		t.Fatalf("first poll %v", s)
+	}
+	if s := poll(dev)["status"]; s != "slow_down" {
+		t.Fatalf("a quick poll %v", s)
+	}
+	if s := poll("nope")["status"]; s != "expired" {
+		t.Fatalf("an unknown device code %v", s)
+	}
+	if st, _ := host.do("GET", "/api/account/link/"+ucode, nil, nil); st != 401 {
+		t.Fatalf("the page without a login: %d", st)
+	}
+	u := p.web()
+	u.login("owner", "password1")
+	st, out = u.do("GET", "/api/account/link/"+strings.ToLower(strings.ReplaceAll(ucode, "-", "")), nil, nil)
+	if st != 200 || out["name"] != "build box" || out["host"] != "box.local" {
+		t.Fatalf("show: %d %v", st, out)
+	}
+	if st, _ := u.do("POST", "/api/account/link/"+ucode, obj{"approve": true}, nil); st != 200 {
+		t.Fatalf("approve: %d", st)
+	}
+	if st, _ := u.do("POST", "/api/account/link/"+ucode, obj{"approve": false}, nil); st != 404 {
+		t.Fatalf("answered twice: %d", st)
+	}
+	o := poll(dev)
+	claim, _ := o["claim"].(string)
+	if o["status"] != "approved" || normClaim(claim) == "" || o["login"] != "owner" {
+		t.Fatalf("approved poll %v", o)
+	}
+	if s := poll(dev)["status"]; s != "expired" {
+		t.Fatalf("handed twice: %v", s)
+	}
+	id := npf.NewIdentity()
+	c := p.dial(id)
+	num := dataOf(p.enroll(c, enrollOpts{serial: "hw-l", hw: []string{"board", "disk", "mac"}}))["number"].(string)
+	p.login(c, num, nil)
+	rid := c.reqApp("account_login", obj{"login": claimLogin, "password": claim, "sign_pub": npf.B64(id.SignPub[:]),
+		"key_sig": npf.B64(npf.Sign2(id.SignSK, "npf-client-key-v1", c.hash[:]))}, true)
+	if r := c.reply(rid, nil); r.Status != "ok" {
+		t.Fatalf("the link's claim: %+v", r)
+	}
+	p.s.store.Do(func(st *State) bool {
+		if st.Nodes[num].Owner != uid {
+			t.Fatalf("owner %q", st.Nodes[num].Owner)
+		}
+		return false
+	})
+	// denied
+	_, out = host.do("POST", "/api/link/start", obj{"name": "x"}, nil)
+	dev2, uc2 := out["device_code"].(string), out["user_code"].(string)
+	u.do("POST", "/api/account/link/"+uc2, obj{"approve": false}, nil)
+	if s := poll(dev2)["status"]; s != "denied" {
+		t.Fatalf("denied poll %v", s)
+	}
+	if st, out := u.do("GET", "/api/account/link/ZZZZ-ZZZZ", nil, nil); st != 404 || errKey(out) != "err_link_gone" {
+		t.Fatalf("unknown code: %d %v", st, out)
+	}
+}
