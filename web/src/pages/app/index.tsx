@@ -1,0 +1,535 @@
+import { useEffect, useState, type FormEvent } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router'
+import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts'
+import {
+  ActivityIcon, ClockIcon, KeyRoundIcon, LaptopIcon, MonitorIcon, MoreHorizontalIcon, PencilIcon, PlusIcon, QrCodeIcon,
+  RefreshCwIcon, ShareIcon, Trash2Icon, WifiIcon,
+} from 'lucide-react'
+import { get, post, useMe, type AccountData, type AccountPlan, type Device } from '@/lib/api'
+import { ago, bytes, date, day, kbps } from '@/lib/format'
+import { useI18n } from '@/lib/i18n'
+import { Confirm, CopyField, EmptyState, ErrorAlert, OnlineBadge, PageHeader, RowsSkeleton, StatCard, UsageBar, useActionToast } from '@/components/common'
+import { Pricing } from '@/pages/public'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
+import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from '@/components/ui/chart'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Spinner } from '@/components/ui/spinner'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+
+export const useAccount = () => useQuery({ queryKey: ['account'], queryFn: () => get<AccountData>('/account'), refetchInterval: 20_000 })
+export const useAccountPlan = () => useQuery({ queryKey: ['account-plan'], queryFn: () => get<AccountPlan>('/account/plan') })
+
+function deviceName(d: Device, t: (k: string) => string) { return d.name || d.host || t('unnamed') }
+
+// ---- overview ----
+
+export function Overview() {
+  const { t } = useI18n()
+  const me = useMe()
+  const acct = useAccount()
+  const plan = useAccountPlan()
+  const devs = acct.data?.devices ?? []
+  const online = devs.filter(d => d.online).length
+  const p = acct.data?.plan
+  return (
+    <>
+      <PageHeader eyebrow={t('nav_overview')} title={t('hello', { name: me.data?.user?.name ?? '' })} description={t('overview_p')}>
+        <Button asChild><Link to="/app/add"><PlusIcon data-icon="inline-start" />{t('add_computer')}</Link></Button>
+      </PageHeader>
+      <ErrorAlert error={acct.error} />
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard label={t('computers')} icon={LaptopIcon} loading={acct.isPending} value={`${online}/${devs.length}`} hint={t('online_of_total')} />
+        <StatCard label={t('this_period')} icon={ActivityIcon} loading={acct.isPending} value={p ? bytes(p.used) : '—'}>
+          {p && <UsageBar used={p.used} quota={p.quota} />}
+        </StatCard>
+        <StatCard label={t('plan')} icon={KeyRoundIcon} loading={acct.isPending} value={p?.name ?? '—'}
+          hint={p ? (p.expires ? t('until', { d: day(p.expires) }) : p.level > 0 ? t('no_expiry') : t('free_level')) : undefined} />
+        <StatCard label={t('logins')} icon={MonitorIcon} loading={acct.isPending} value={acct.data?.terminals.length ?? 0} hint={t('logins_hint')} />
+      </div>
+      <div className="grid gap-4 lg:grid-cols-[1.4fr_1fr]">
+        <Card>
+          <CardHeader>
+            <CardTitle>{t('your_computers')}</CardTitle>
+            <CardDescription>{t('your_computers_p')}</CardDescription>
+            <CardAction><Button asChild variant="outline" size="sm"><Link to="/app/computers">{t('view_all')}</Link></Button></CardAction>
+          </CardHeader>
+          <CardContent>
+            {acct.isPending ? <RowsSkeleton rows={3} /> : devs.length === 0 ? (
+              <EmptyState icon={LaptopIcon} title={t('no_computers')} description={t('no_computers_p')}>
+                <Button asChild size="sm"><Link to="/app/add"><PlusIcon data-icon="inline-start" />{t('add_computer')}</Link></Button>
+              </EmptyState>
+            ) : (
+              <div className="flex flex-col divide-y">
+                {devs.slice(0, 5).map(d => (
+                  <div key={d.number} className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
+                    <div className="flex size-9 flex-none items-center justify-center rounded-md border bg-secondary"><LaptopIcon className="size-4" /></div>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-medium">{deviceName(d, t)}</div>
+                      <div className="truncate font-mono text-xs text-muted-foreground">#{d.number}</div>
+                    </div>
+                    <OnlineBadge online={d.online} />
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+        <UsageChart history={plan.data?.history ?? []} current={p} loading={plan.isPending} />
+      </div>
+    </>
+  )
+}
+
+function UsageChart({ history, current, loading }: { history: AccountPlan['history']; current?: AccountData['plan']; loading?: boolean }) {
+  const { t } = useI18n()
+  const rows = [...history].reverse().map(h => ({ period: day(h.start).slice(0, 7), used: h.used }))
+  if (current) rows.push({ period: day(current.period_start).slice(0, 7), used: current.used })
+  const cfg = { used: { label: t('relayed'), color: 'var(--chart-1)' } } satisfies ChartConfig
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{t('usage_history')}</CardTitle>
+        <CardDescription>{t('usage_history_p')}</CardDescription>
+      </CardHeader>
+      <CardContent>
+        {loading ? <Skeleton className="h-48 w-full" /> : (
+          <ChartContainer config={cfg} className="h-48 w-full">
+            <BarChart data={rows} margin={{ left: 4, right: 4 }}>
+              <CartesianGrid vertical={false} />
+              <XAxis dataKey="period" tickLine={false} axisLine={false} tickMargin={8} />
+              <YAxis tickLine={false} axisLine={false} width={64} tickFormatter={v => bytes(v)} />
+              <ChartTooltip content={<ChartTooltipContent formatter={v => bytes(Number(v))} />} />
+              <Bar dataKey="used" fill="var(--color-used)" radius={3} isAnimationActive={false} />
+            </BarChart>
+          </ChartContainer>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+// ---- computers ----
+
+function RenameDialog({ d }: { d: Device }) {
+  const { t } = useI18n()
+  const qc = useQueryClient()
+  const act = useActionToast()
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState(d.name)
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    if (await act(() => post(`/account/devices/${d.number}/rename`, { name }), t('ok_saved'))) {
+      setOpen(false)
+      qc.invalidateQueries({ queryKey: ['account'] })
+    }
+  }
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild><DropdownMenuItem onSelect={e => e.preventDefault()}><PencilIcon />{t('rename')}</DropdownMenuItem></DialogTrigger>
+      <DialogContent className="sm:max-w-md">
+        <form onSubmit={save} className="flex flex-col gap-4">
+          <DialogHeader>
+            <DialogTitle>{t('rename_t')}</DialogTitle>
+            <DialogDescription>{t('rename_p')}</DialogDescription>
+          </DialogHeader>
+          <Field>
+            <FieldLabel htmlFor="rn">{t('f_name')}</FieldLabel>
+            <Input id="rn" value={name} onChange={e => setName(e.target.value)} maxLength={128} placeholder={d.host} autoFocus />
+          </Field>
+          <DialogFooter><Button type="submit">{t('save')}</Button></DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function DeviceCard({ d }: { d: Device }) {
+  const { t } = useI18n()
+  const qc = useQueryClient()
+  const act = useActionToast()
+  return (
+    <Card className="gap-4">
+      <CardHeader>
+        <div className="flex items-center gap-3">
+          <div className="flex size-10 flex-none items-center justify-center rounded-md border bg-secondary"><LaptopIcon /></div>
+          <div className="min-w-0">
+            <CardTitle className="truncate">{deviceName(d, t)}</CardTitle>
+            <CardDescription className="truncate font-mono text-xs">#{d.number}{d.name && d.host ? ` · ${d.host}` : ''}</CardDescription>
+          </div>
+        </div>
+        <CardAction>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={t('more')}><MoreHorizontalIcon /></Button></DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuGroup><RenameDialog d={d} /></DropdownMenuGroup>
+              <DropdownMenuSeparator />
+              <Confirm title={t('remove_t')} description={t('confirm_remove')} action={t('remove')}
+                onConfirm={async () => { await act(() => post(`/account/devices/${d.number}/remove`)); qc.invalidateQueries({ queryKey: ['account'] }) }}
+                trigger={<DropdownMenuItem variant="destructive" onSelect={e => e.preventDefault()}><Trash2Icon />{t('remove')}</DropdownMenuItem>} />
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </CardAction>
+      </CardHeader>
+      <CardContent className="grid grid-cols-2 gap-3 text-sm">
+        <div className="flex flex-col gap-1"><span className="cap text-muted-foreground">{t('status')}</span><span><OnlineBadge online={d.online} /></span></div>
+        <div className="flex flex-col gap-1"><span className="cap text-muted-foreground">{t('last_seen')}</span><span>{d.online ? t('now') : ago(d.last_seen, t)}</span></div>
+        <div className="flex flex-col gap-1"><span className="cap text-muted-foreground">{t('share_codes')}</span><span className="font-mono">{d.shares.length}</span></div>
+        <div className="flex flex-col gap-1"><span className="cap text-muted-foreground">{t('added')}</span><span>{day(d.enrolled)}</span></div>
+      </CardContent>
+    </Card>
+  )
+}
+
+export function Computers() {
+  const { t } = useI18n()
+  const acct = useAccount()
+  const devs = acct.data?.devices ?? []
+  return (
+    <>
+      <PageHeader eyebrow={t('nav_computers')} title={t('your_computers')} description={t('computers_p')}>
+        <Button asChild><Link to="/app/add"><PlusIcon data-icon="inline-start" />{t('add_computer')}</Link></Button>
+      </PageHeader>
+      <ErrorAlert error={acct.error} />
+      {acct.isPending ? <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{[0, 1, 2].map(i => <Skeleton key={i} className="h-44" />)}</div>
+        : devs.length === 0 ? (
+          <EmptyState icon={LaptopIcon} title={t('no_computers')} description={t('no_computers_p')}>
+            <Button asChild><Link to="/app/add"><PlusIcon data-icon="inline-start" />{t('add_computer')}</Link></Button>
+          </EmptyState>
+        ) : <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{devs.map(d => <DeviceCard key={d.number} d={d} />)}</div>}
+    </>
+  )
+}
+
+// ---- add a computer ----
+
+function Countdown({ until }: { until: number }) {
+  const [now, setNow] = useState(Date.now() / 1000)
+  useEffect(() => { const id = setInterval(() => setNow(Date.now() / 1000), 1000); return () => clearInterval(id) }, [])
+  const left = Math.max(0, Math.round(until - now))
+  return <span className="font-mono tabular-nums">{Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}</span>
+}
+
+export function AddComputer() {
+  const { t } = useI18n()
+  const me = useMe()
+  const qc = useQueryClient()
+  const before = useAccount()
+  const [code, setCode] = useState<{ code: string; expires: number } | null>(null)
+  const make = useMutation({ mutationFn: () => post<{ code: string; expires: number }>('/account/claims'), onSuccess: setCode })
+  const count = before.data?.devices.length
+  const [startCount, setStartCount] = useState<number | undefined>(undefined)
+  useEffect(() => { if (code && startCount === undefined) setStartCount(count) }, [code, count, startCount])
+  const joined = code && startCount !== undefined && count !== undefined && count > startCount
+  useEffect(() => {
+    if (!code || joined) return
+    const id = setInterval(() => qc.invalidateQueries({ queryKey: ['account'] }), 3000)
+    return () => clearInterval(id)
+  }, [code, joined, qc])
+  const expired = code && code.expires < Date.now() / 1000
+  return (
+    <>
+      <PageHeader eyebrow={t('nav_add')} title={t('add_computer')} description={t('add_p')} />
+      <Tabs defaultValue="code">
+        <TabsList>
+          <TabsTrigger value="code"><QrCodeIcon />{t('by_code')}</TabsTrigger>
+          <TabsTrigger value="login"><KeyRoundIcon />{t('by_login')}</TabsTrigger>
+        </TabsList>
+        <TabsContent value="code" className="grid gap-4 lg:grid-cols-[1fr_1fr]">
+          <Card>
+            <CardHeader>
+              <CardTitle>{t('claim_t')}</CardTitle>
+              <CardDescription>{t('claim_p')}</CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-4">
+              {make.error && <ErrorAlert error={make.error} />}
+              {joined ? (
+                <Alert><WifiIcon /><AlertTitle>{t('joined_t')}</AlertTitle><AlertDescription>{t('joined_p')}</AlertDescription></Alert>
+              ) : code && !expired ? (
+                <>
+                  <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed bg-secondary/40 px-4 py-6">
+                    <span className="font-mono text-3xl font-semibold tracking-[.18em] select-all sm:text-4xl">{code.code}</span>
+                    <span className="flex items-center gap-1.5 text-xs text-muted-foreground"><ClockIcon className="size-3.5" />{t('expires_in')} <Countdown until={code.expires} /></span>
+                  </div>
+                  <CopyField value={code.code} />
+                  <p className="flex items-center gap-2 text-xs text-muted-foreground"><Spinner className="size-3" />{t('waiting_host')}</p>
+                </>
+              ) : (
+                <Button onClick={() => make.mutate()} disabled={make.isPending} className="self-start">
+                  {make.isPending ? <Spinner data-icon="inline-start" /> : expired ? <RefreshCwIcon data-icon="inline-start" /> : <QrCodeIcon data-icon="inline-start" />}
+                  {expired ? t('new_code') : t('make_code')}
+                </Button>
+              )}
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader><CardTitle>{t('on_host')}</CardTitle><CardDescription>{t('on_host_p')}</CardDescription></CardHeader>
+            <CardContent>
+              <ol className="flex flex-col gap-4 text-sm">
+                {[1, 2, 3].map(i => (
+                  <li key={i} className="flex gap-3">
+                    <span className="flex size-6 flex-none items-center justify-center rounded-full border font-mono text-xs">{i}</span>
+                    <div className="flex min-w-0 flex-col gap-1.5">
+                      <span>{t(`claim_step${i}`)}</span>
+                      {i === 1 && me.data?.platform.link && <CopyField value={me.data.platform.link} />}
+                      {i === 2 && <code className="w-fit rounded bg-secondary px-2 py-1 font-mono text-xs">ycode remote claim {code?.code ?? 'XXXX-XXXX-XXXX'}</code>}
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </CardContent>
+          </Card>
+        </TabsContent>
+        <TabsContent value="login">
+          <Card>
+            <CardHeader><CardTitle>{t('login_way_t')}</CardTitle><CardDescription>{t('login_way_p')}</CardDescription></CardHeader>
+            <CardContent className="flex flex-col gap-3 text-sm">
+              {me.data?.platform.link && <CopyField value={me.data.platform.link} />}
+              <code className="w-fit rounded bg-secondary px-2 py-1 font-mono text-xs">ycode remote login {me.data?.user?.login}</code>
+            </CardContent>
+          </Card>
+        </TabsContent>
+      </Tabs>
+    </>
+  )
+}
+
+// ---- share codes ----
+
+export function Shares() {
+  const { t } = useI18n()
+  const qc = useQueryClient()
+  const act = useActionToast()
+  const acct = useAccount()
+  const rows = (acct.data?.devices ?? []).flatMap(d => d.shares.map(s => ({ ...s, d })))
+  return (
+    <>
+      <PageHeader eyebrow={t('nav_shares')} title={t('share_codes')} description={t('shares_p')} />
+      <ErrorAlert error={acct.error} />
+      <Card>
+        <CardContent>
+          {acct.isPending ? <RowsSkeleton /> : rows.length === 0 ? (
+            <EmptyState icon={ShareIcon} title={t('no_shares')} description={t('no_shares_p')} />
+          ) : (
+            <Table>
+              <TableHeader><TableRow><TableHead>{t('code')}</TableHead><TableHead>{t('computer')}</TableHead><TableHead>{t('expires')}</TableHead><TableHead>{t('uses_left')}</TableHead><TableHead /></TableRow></TableHeader>
+              <TableBody>
+                {rows.map(s => (
+                  <TableRow key={s.locator}>
+                    <TableCell className="font-mono">{s.locator}-••••-••••</TableCell>
+                    <TableCell>{deviceName(s.d, t)}</TableCell>
+                    <TableCell>{date(s.expires)}</TableCell>
+                    <TableCell className="font-mono">{s.uses}</TableCell>
+                    <TableCell className="text-right">
+                      <Confirm title={t('void_t')} description={t('void_p')} action={t('void')}
+                        onConfirm={async () => { await act(() => post(`/account/shares/${s.locator}/delete`)); qc.invalidateQueries({ queryKey: ['account'] }) }}
+                        trigger={<Button variant="ghost" size="sm">{t('void')}</Button>} />
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+    </>
+  )
+}
+
+// ---- plan and usage ----
+
+export function PlanPage() {
+  const { t } = useI18n()
+  const q = useAccountPlan()
+  const d = q.data
+  return (
+    <>
+      <PageHeader eyebrow={t('nav_plan')} title={t('plan_usage')} description={t('plan_usage_p')} />
+      <ErrorAlert error={q.error} />
+      {q.isPending ? <Skeleton className="h-48" /> : d && (
+        <div className="grid gap-4 lg:grid-cols-[1fr_1.4fr]">
+          <Card>
+            <CardHeader>
+              <CardDescription className="cap">{t('current_plan')}</CardDescription>
+              <CardTitle className="text-2xl">{d.plan.name}</CardTitle>
+              <CardAction><Badge variant={d.plan.level > 0 ? 'default' : 'secondary'}>{t('level')} {d.plan.level}</Badge></CardAction>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-5">
+              <div className="flex flex-col gap-2">
+                <span className="cap text-muted-foreground">{t('this_period')} · {day(d.plan.period_start)} – {day(d.plan.period_end)}</span>
+                <UsageBar used={d.plan.used} quota={d.plan.quota} />
+              </div>
+              <div className="grid grid-cols-3 gap-3 text-sm">
+                <div className="flex flex-col gap-1"><span className="cap text-muted-foreground">{t('speed')}</span><span>{d.plan.relay_kbps ? kbps(d.plan.relay_kbps) : t('unlimited')}</span></div>
+                <div className="flex flex-col gap-1"><span className="cap text-muted-foreground">{t('computers')}</span><span className="font-mono">{d.hosts}{d.plan.max_hosts ? ` / ${d.plan.max_hosts}` : ''}</span></div>
+                <div className="flex flex-col gap-1"><span className="cap text-muted-foreground">{t('expires')}</span><span>{d.plan.expires ? day(d.plan.expires) : d.plan.level > 0 ? t('no_expiry') : '—'}</span></div>
+              </div>
+              {d.plan.quota > 0 && d.plan.used >= d.plan.quota && (
+                <Alert variant="destructive"><AlertTitle>{t('quota_out_t')}</AlertTitle><AlertDescription>{t('quota_out_p')}</AlertDescription></Alert>
+              )}
+            </CardContent>
+          </Card>
+          <UsageChart history={d.history} current={d.plan} />
+        </div>
+      )}
+      {d && (
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-1">
+            <h2 className="text-lg font-semibold">{t('plans_available')}</h2>
+            <p className="text-sm text-muted-foreground">{d.pay ? '' : t('contact_to_buy')}</p>
+          </div>
+          <Pricing plans={d.plans} current={d.plan.level} action={p => p.level === d.plan.level ? <Button variant="outline" disabled className="w-full">{t('current_plan')}</Button> : (
+            <Dialog>
+              <DialogTrigger asChild><Button variant={p.level > d.plan.level ? 'default' : 'outline'} className="w-full">{p.level > d.plan.level ? t('upgrade') : t('switch')}</Button></DialogTrigger>
+              <DialogContent className="sm:max-w-md">
+                <DialogHeader><DialogTitle>{t('get_plan', { name: p.name })}</DialogTitle><DialogDescription>{t('contact_p')}</DialogDescription></DialogHeader>
+                <div className="rounded-md border bg-secondary/40 p-3 text-sm whitespace-pre-wrap">{d.contact || t('no_contact')}</div>
+              </DialogContent>
+            </Dialog>
+          )} />
+          {d.subs.length > 0 && (
+            <Card>
+              <CardHeader><CardTitle>{t('sub_history')}</CardTitle></CardHeader>
+              <CardContent>
+                <Table>
+                  <TableHeader><TableRow><TableHead>{t('when')}</TableHead><TableHead>{t('plan')}</TableHead><TableHead>{t('until_col')}</TableHead><TableHead>{t('source')}</TableHead></TableRow></TableHeader>
+                  <TableBody>{d.subs.map((s, i) => (
+                    <TableRow key={i}><TableCell>{date(s.at)}</TableCell><TableCell>{t('level')} {s.level}</TableCell><TableCell>{s.until ? day(s.until) : '—'}</TableCell><TableCell><Badge variant="outline">{t(`src_${s.source}`)}</Badge></TableCell></TableRow>
+                  ))}</TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
+    </>
+  )
+}
+
+// ---- security ----
+
+export function Security() {
+  const { t } = useI18n()
+  const qc = useQueryClient()
+  const act = useActionToast()
+  const acct = useAccount()
+  const refresh = () => qc.invalidateQueries({ queryKey: ['account'] })
+  const [pw, setPw] = useState({ old: '', nw: '', nw2: '' })
+  const change = async (e: FormEvent) => {
+    e.preventDefault()
+    if (pw.nw !== pw.nw2) { await act(() => Promise.reject(new Error('mismatch'))); return }
+    if (await act(() => post('/account/password', { old: pw.old, new: pw.nw }), t('ok_saved'))) { setPw({ old: '', nw: '', nw2: '' }); refresh() }
+  }
+  return (
+    <>
+      <PageHeader eyebrow={t('nav_security')} title={t('security_t')} description={t('security_p')} />
+      <ErrorAlert error={acct.error} />
+      <Card>
+        <CardHeader><CardTitle>{t('logins_t')}</CardTitle><CardDescription>{t('logins_p')}</CardDescription></CardHeader>
+        <CardContent>
+          {acct.isPending ? <RowsSkeleton rows={2} /> : !acct.data?.terminals.length ? <EmptyState icon={MonitorIcon} title={t('no_logins')} /> : (
+            <Table>
+              <TableHeader><TableRow><TableHead>{t('computer')}</TableHead><TableHead>{t('key')}</TableHead><TableHead>{t('status')}</TableHead><TableHead /></TableRow></TableHeader>
+              <TableBody>{acct.data.terminals.map(x => (
+                <TableRow key={x.fp}>
+                  <TableCell>{x.what || (x.number ? `#${x.number}` : t('a_device'))}</TableCell>
+                  <TableCell className="font-mono text-xs">…{x.fp.slice(-8)}</TableCell>
+                  <TableCell><OnlineBadge online={x.online} /></TableCell>
+                  <TableCell className="text-right">
+                    <Confirm title={t('signout_t')} description={t('confirm_signout')} action={t('sign_out')}
+                      onConfirm={async () => { await act(() => post(`/account/terminals/${x.fp}/signout`)); refresh() }}
+                      trigger={<Button variant="ghost" size="sm">{t('sign_out')}</Button>} />
+                  </TableCell>
+                </TableRow>
+              ))}</TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('sessions_t')}</CardTitle><CardDescription>{t('sessions_p')}</CardDescription>
+          {(acct.data?.sessions.length ?? 0) > 1 && <CardAction><Button variant="outline" size="sm" onClick={async () => { await act(() => post('/account/sessions/others/signout')); refresh() }}>{t('sign_out_others')}</Button></CardAction>}
+        </CardHeader>
+        <CardContent>
+          {acct.isPending ? <RowsSkeleton rows={2} /> : (
+            <Table>
+              <TableHeader><TableRow><TableHead>{t('browser')}</TableHead><TableHead>{t('ip')}</TableHead><TableHead>{t('last_used')}</TableHead><TableHead /></TableRow></TableHeader>
+              <TableBody>{acct.data?.sessions.map(s => (
+                <TableRow key={s.id}>
+                  <TableCell className="max-w-[360px] truncate" title={s.ua}>{s.ua || '—'} {s.current && <Badge variant="secondary" className="ml-1">{t('this_one')}</Badge>}</TableCell>
+                  <TableCell className="font-mono text-xs">{s.ip}</TableCell>
+                  <TableCell>{ago(s.last, t)}</TableCell>
+                  <TableCell className="text-right">{!s.current && <Button variant="ghost" size="sm" onClick={async () => { await act(() => post(`/account/sessions/${s.id}/signout`)); refresh() }}>{t('sign_out')}</Button>}</TableCell>
+                </TableRow>
+              ))}</TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader><CardTitle>{t('password')}</CardTitle><CardDescription>{t('password_p')}</CardDescription></CardHeader>
+        <form onSubmit={change}>
+          <CardContent>
+            <FieldGroup className="max-w-md">
+              <Field><FieldLabel htmlFor="pw-old">{t('f_old_password')}</FieldLabel><Input id="pw-old" type="password" value={pw.old} onChange={e => setPw({ ...pw, old: e.target.value })} autoComplete="current-password" required /></Field>
+              <Field><FieldLabel htmlFor="pw-new">{t('f_new_password')}</FieldLabel><Input id="pw-new" type="password" value={pw.nw} onChange={e => setPw({ ...pw, nw: e.target.value })} autoComplete="new-password" required minLength={8} /></Field>
+              <Field><FieldLabel htmlFor="pw-new2">{t('f_password2')}</FieldLabel><Input id="pw-new2" type="password" value={pw.nw2} onChange={e => setPw({ ...pw, nw2: e.target.value })} autoComplete="new-password" required minLength={8} />
+                <FieldDescription>{t('pw_change_hint')}</FieldDescription></Field>
+            </FieldGroup>
+          </CardContent>
+          <CardFooter className="pt-6"><Button type="submit">{t('change_password')}</Button></CardFooter>
+        </form>
+      </Card>
+    </>
+  )
+}
+
+// ---- settings ----
+
+export function SettingsPage() {
+  const { t, lang, setLang } = useI18n()
+  const me = useMe()
+  const qc = useQueryClient()
+  const act = useActionToast()
+  const u = me.data?.user
+  const [name, setName] = useState(u?.name ?? '')
+  const [email, setEmail] = useState(u?.email ?? '')
+  useEffect(() => { if (u) { setName(u.name); setEmail(u.email) } }, [u])
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    if (await act(() => post('/account/profile', { name, email }), t('ok_saved'))) qc.invalidateQueries({ queryKey: ['me'] })
+  }
+  return (
+    <>
+      <PageHeader eyebrow={t('nav_settings')} title={t('settings_t')} description={t('settings_p')} />
+      <Card>
+        <CardHeader><CardTitle>{t('profile')}</CardTitle><CardDescription>{u?.login}</CardDescription></CardHeader>
+        <form onSubmit={save}>
+          <CardContent>
+            <FieldGroup className="max-w-md">
+              <Field><FieldLabel htmlFor="p-name">{t('f_name')}</FieldLabel><Input id="p-name" value={name} onChange={e => setName(e.target.value)} maxLength={64} /></Field>
+              <Field><FieldLabel htmlFor="p-email">{t('f_email_opt')}</FieldLabel><Input id="p-email" type="email" value={email} onChange={e => setEmail(e.target.value)} maxLength={128} /></Field>
+            </FieldGroup>
+          </CardContent>
+          <CardFooter className="pt-6"><Button type="submit">{t('save')}</Button></CardFooter>
+        </form>
+      </Card>
+      <Card>
+        <CardHeader><CardTitle>{t('language')}</CardTitle><CardDescription>{t('language_p')}</CardDescription></CardHeader>
+        <CardContent className="flex gap-2">
+          <Button variant={lang === 'en' ? 'default' : 'outline'} onClick={() => setLang('en')}>English</Button>
+          <Button variant={lang === 'zh' ? 'default' : 'outline'} onClick={() => setLang('zh')}>中文</Button>
+        </CardContent>
+      </Card>
+    </>
+  )
+}

@@ -16,14 +16,37 @@ export function ago(t: number | undefined, tr: (k: string, v?: Record<string, nu
 }
 
 export function bytes(n: number) {
-  if (n < 1e3) return `${n} B`
-  if (n < 1e6) return `${(n / 1e3).toFixed(1)}K`
-  if (n < 1e9) return `${(n / 1e6).toFixed(1)}M`
-  return `${(n / 1e9).toFixed(2)}G`
+  const K = 1024
+  if (n < K) return `${n} B`
+  const u = ['KB', 'MB', 'GB', 'TB']
+  let v = n / K, i = 0
+  while (v >= K && i < u.length - 1) { v /= K; i++ }
+  return `${v >= 100 || Number.isInteger(v) ? Math.round(v) : v.toFixed(1)} ${u[i]}`
 }
 
 export function duration(sec: number) {
   if (sec < 60) return `${Math.round(sec)}s`
   if (sec < 3600) return `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`
   return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`
+}
+
+export function kbps(n: number) {
+  if (n >= 1000) return `${(n / 1000).toFixed(n % 1000 ? 1 : 0)} Mbps`
+  return `${n} kbps`
+}
+
+/** an amount in the smallest unit (cents), in its currency */
+export function price(amount: number, currency: string, lang: string) {
+  try {
+    return new Intl.NumberFormat(lang === 'zh' ? 'zh-CN' : 'en-US', { style: 'currency', currency, maximumFractionDigits: 2 }).format(amount / 100)
+  } catch {
+    return `${(amount / 100).toFixed(2)} ${currency}`
+  }
+}
+
+export function day(t?: number) {
+  if (!t || t <= 0) return '—'
+  const d = new Date(t * 1000)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
 }

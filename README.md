@@ -70,34 +70,65 @@ or keep `wss://` in the list and let the proxy terminate it).
 | `model-cred --data DIR` | the model credential `NPFV2...` alone |
 | `account add --data DIR --login LOGIN --password PW [--name NAME] [--admin]` | an account (works while `serve` runs: the server reads the file again); `--admin`: it may use the console |
 | `account admin --data DIR LOGIN on\|off` | give or take the console |
+| `relay --join ID.SECRET --control wss://PLATFORM/node --public HOST [--listen ADDR] [--port N] [--udp ADDR] [--udp-port N] [--region R] [--capacity N] [TLS]` | a relay server on another machine (the console's 中转服务器 page makes the join token) |
 
 Policy flags of `serve`: `--share-needs-owner` (default `true`: a host makes
 share codes only when an account is its owner; ycode's design),
 `--relay-needs-owner` (default `false`: everyone gets relays, the one free
 tier), `--redirect ID` (every login is told to move to server `ID`;
-maintenance and tests). Set `YCODE_PLATFORM_DEBUG=1` to log every relayed
+maintenance and tests), `--signup off|invite|open` (the first value; the
+console's setting wins after that), `--relay-capacity N` (sessions the
+platform's own relay takes before calls go to the relay servers). Set `YCODE_PLATFORM_DEBUG=1` to log every relayed
 datagram.
 
 ### The web pages
 
 `web/` is a React app (Vite, TypeScript, React Router, TanStack Query,
-Tailwind) in the look of ycode's website; `pnpm -C web build` writes `web/dist`,
+Tailwind, shadcn/ui on Radix, lucide icons, recharts, sonner) in the colours of
+ycode's website, English and Chinese; `pnpm -C web build` writes `web/dist`,
 which the binary embeds (`web/embed.go`). `web/dist` is committed, so a plain
 `go build` serves the pages; rebuild it after changing `web/src`. Node is only
 needed to build them, never to run the platform.
 
 | Who | Path | What |
 |---|---|---|
-| everyone | `/` | what the platform is, its link for ycode, the three steps |
-| a user | `/account` | their computers (rename, take out of the account), the computers' share codes (void), where they are logged in (sign out), their web sessions, profile and password |
-| an admin | `/admin` | the numbers now (hosts and devices online, sessions, relay allocations, bytes relayed today), devices (search, disable, unfreeze, clear the owner), accounts (create, reset the password, disable, admin, delete), invites, call records, settings (sign-up), the audit log |
+| everyone | `/` | what the platform is, its link for ycode, the plans |
+| everyone | `/login`, `/signup`, `/forgot`, `/reset`, `/verify` | logging in (by login or email), signing up, the password by email, the email's verification |
+| a user | `/app` | a sidebar app: an overview (plan, traffic this month, computers online), computers (rename, take out), **add a computer** (a claim code), share codes, the plan (traffic history, the plans, the subscriptions), security (password, web sessions, where they are logged in), settings |
+| an admin | `/admin` | the console: the numbers now, accounts (by status: pending, disabled, admins; approve, reject, verify, reset the password, a plan), devices, invites, plans (traffic, relay speed, computers, prices), subscriptions, relay servers (add, join token, disable), calls, sign-up settings (mode, email verification, approval, email domains, the default plan, the proof-of-work check, SMTP and a test mail), platform settings, the audit log |
 
-The first admin: `ycode-platform account add --admin ...` or `account admin LOGIN on`.
-Sign-up (`--signup`, then the console's setting): `invite` (default: a link
-from the console), `open` or `off`. No email is sent. The web session is an
-HttpOnly cookie (its SHA-256 kept in `state.json`); every change carries a
-CSRF value and a same-site Origin; the console wants a login from the last 12
-hours; logins are rate limited; every console change goes to `audit.jsonl`.
+**Plans** (libnpf's 流量额度): a plan has a monthly traffic quota, a relay
+speed and a number of computers; prices are shown but nothing is charged (no
+payment yet: an admin sets an account's plan and its end; the plan page shows
+the contact). Relayed bytes are billed to the owner of the called host, by
+month from the plan's start; the first 15 s of a call are free (at most 30 s a
+minute, 1800 s a day per account). With the quota used up, the account's
+relays slow to 128 kbit/s and new calls get `quota`. Speed is a token bucket
+(2 s burst); a datagram over it waits at most 250 ms, else it is dropped. An
+ended plan falls back to the free one (level 0) and is logged as `expired`.
+
+**Adding a computer**: the account page makes a claim code
+(`XXXX-XXXX-XXXX`, 15 minutes, one use, kept hashed); on the host,
+`ycode remote claim CODE` (an `account_login` with login `#claim`) makes the
+account its owner, within the plan's number of computers.
+
+**Sign-up**: `invite` (default: a link from the console), `open` or `off`;
+with SMTP set, email verification (24 h links), password reset (1 h), allowed
+email domains, approval by an admin, the default plan; the proof-of-work check
+(an HMAC-signed challenge, 18 bits, 5 minutes, one use; the browser solves it
+in a worker) guards sign-up and reset, and logins after 3 failures from an IP.
+The web session is an HttpOnly cookie (its SHA-256 kept in `state.json`);
+every change carries a CSRF value and a same-site Origin; the console wants a
+login from the last 12 hours; logins are rate limited; every console change
+goes to `audit.jsonl`.
+
+**Relay servers**: the console adds one and shows a join token; on that
+machine `ycode-platform relay --join TOKEN --control wss://PLATFORM/node`
+connects back (a challenge, then every message sealed with XChaCha20-Poly1305
+under a key from the token's secret, so TLS is not trusted alone). The
+platform keeps the signaling; calls' relay allocations go to the least loaded
+node online (its own relay first, up to `--relay-capacity`), nodes report
+their load every 5 s, and quotas and speeds are applied on the node.
 
 `pnpm -C web dev` serves the app with `/api` proxied to a running platform
 (`PLATFORM=https://127.0.0.1:8443`).
@@ -107,7 +138,7 @@ hours; logins are rate limited; every console change goes to `audit.jsonl`.
 | File | |
 |---|---|
 | `keys.json` (0600) | every key (seeds, base64url) and certificate: `root` (signs only the intermediates: keep a copy offline), `issuer` (signs node and account certificates and server lists: needed online), `vendor_issuer`, `vendor`, `models[]` (the `ycode` model credential), `server` (the Noise key whose public half is in the server list), the URLs and the current signed list |
-| `state.json` (0600) | nodes (number, key, serial, hardware item hashes, key generation, owner), accounts (argon2id password hashes, their terminals' logins, admin, disabled), share locators, the web sessions (SHA-256 of their tokens), invites (hashes), the settings |
+| `state.json` (0600) | nodes (number, key, serial, hardware item hashes, key generation, owner), accounts (argon2id password hashes, their terminals' logins, admin, disabled, email, verified, pending, plan), share locators, the web sessions (SHA-256 of their tokens), invites, claim codes and email tokens (hashes), the settings (sign-up, SMTP), plans, the subscription log, traffic by month (12 months), relay servers |
 | `audit.jsonl` | the console's changes: time, who, what, on what, from which IP |
 | `calls.jsonl` | one call record per line: start, accept, end, reason, who ended it, both sides' identity and source IP, the program, relay modes, relayed bytes each way |
 
@@ -167,10 +198,11 @@ Against libnpf 0.9.28's protocol (`docs/protocol/signaling.md`,
   unknown, expired and an owner changed are the same `not_found`).
 
 The web pages (above): accounts made by sign-up or in the console as well, an
-account's `admin` and `disabled` (refused at every login, signaling included).
+account's `admin`, `disabled`, `pending` and unverified (refused at every
+login, signaling included); plans and quotas, claim codes, relay servers.
 
 Not implemented (later): UDP signaling carriage, NAT probing and hole
-punching, plans and quotas (one free tier), multiple servers, hosted trust
+punching, payment (plans are set by an admin), multiple signaling servers, hosted trust
 (`grant`), terminal approval and primary devices, device lists and binding,
 public mappings, hosted services, `node_enroll`.
 

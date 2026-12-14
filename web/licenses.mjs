@@ -15,5 +15,12 @@ for (const [license, pkgs] of Object.entries(list)) {
     out.push(file ? readFileSync(join(dir, file), 'utf8').trim() + '\n' : `${license}: see https://www.npmjs.com/package/${p.name}\n`)
   }
 }
+// (a dev dependency whose stylesheet is built in: shadcn/tailwind.css)
+for (const name of ['shadcn']) {
+  const dir = join('node_modules', name)
+  const file = existsSync(dir) ? readdirSync(dir).find(f => /^licen[cs]e/i.test(f)) : null
+  out.push(`\n==== ${name} (MIT; its stylesheet)\n`)
+  out.push(file ? readFileSync(join(dir, file), 'utf8').trim() + '\n' : 'MIT: see https://github.com/shadcn-ui/ui\n')
+}
 writeFileSync('public/THIRD-PARTY-LICENSES.txt', out.join(''))
 console.log('public/THIRD-PARTY-LICENSES.txt:', out.filter(l => l.startsWith('\n====')).length, 'packages')
