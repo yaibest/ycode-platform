@@ -34,8 +34,9 @@ type Config struct {
 	NoTLS     bool // plain ws:// (behind a TLS-terminating proxy)
 	Redirect  int  // tests and maintenance: send every login a redirect to this server id
 	// policy
-	ShareNeedsOwner bool // share codes only for a node with an owner account (ycode: yes)
-	RelayNeedsOwner bool // relays only when the callee has an owner account (off: everyone, one free tier)
+	ShareNeedsOwner bool   // share codes only for a node with an owner account (ycode: yes)
+	RelayNeedsOwner bool   // relays only when the callee has an owner account (off: everyone, one free tier)
+	Signup          string // the web sign-up (off, invite, open) until the console sets it
 	Log             *log.Logger
 }
 
@@ -52,8 +53,12 @@ type Server struct {
 	perIP   map[string]int     // connections not logged in, by source IP
 	replace map[uint64][]int64 // a number's replacements in the last hour (clone detection 5.4)
 
+	relayDay   string // the day (UTC, 2006-01-02) relayedDay counts (mu)
+	relayedDay int64  // bytes relayed that day by calls that ended (mu)
+
 	relay *Relay
 	lim   *limits
+	web   *web
 	http  *http.Server
 	ln    net.Listener
 	done  chan struct{}
@@ -106,6 +111,8 @@ func (s *Server) Start() error {
 	mux.HandleFunc(pathOf(s.keys.URL, "/sig"), s.serveSig)
 	mux.HandleFunc(pathOf(s.keys.RelayWS, "/relay"), s.relay.serveWS)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok\n")) })
+	s.web = newWeb(s)
+	s.web.routes(mux)
 	s.http = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ErrorLog: s.log}
 	ln, err := net.Listen("tcp", s.cfg.Listen)
 	if err != nil {

@@ -417,6 +417,7 @@ func (s *Server) endCall(k *Call, reason, by string, rejected bool) bool {
 		}
 	}
 	s.store.Record(&k.rec)
+	s.countRelayed(k.rec.Up + k.rec.Down)
 	s.logf("call %s: ended (%s, by %s), relayed %d/%d bytes", k.id, reason, by, k.rec.Up, k.rec.Down)
 	return true
 }

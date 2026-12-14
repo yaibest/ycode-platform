@@ -7,8 +7,9 @@
 #
 # (--public: the name or IPv4 address the hosts and devices reach; the
 # first start makes the keys. --cert/--key instead of --dev-tls for a real
-# certificate; libnpf does not verify TLS, so --dev-tls is safe, a real
-# certificate only looks like an ordinary website.)
+# certificate; libnpf does not verify TLS, so --dev-tls is safe for ycode,
+# but browsers refuse it: the web pages at / and /admin need a real one.
+# The pages are web/dist, committed and built in by go build.)
 FROM golang:1.24 AS build
 WORKDIR /src
 COPY go.mod go.sum ./

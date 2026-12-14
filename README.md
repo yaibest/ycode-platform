@@ -9,6 +9,8 @@ content, the session keys, the pairing passwords or share codes, and it signs
 nothing that lets anyone into a host (no hosted trust).
 
 One Go binary, no database: its state is JSON files in a data directory.
+It also serves web pages: the users' (their computers, share codes, logins)
+at `/` and the operators' console at `/admin` (see "The web pages").
 Apache-2.0 (see `LICENSE`).
 
 ## Run it (one command)
@@ -24,7 +26,7 @@ with the UDP relay at `platform.example.com:3478`, then serves:
 
 | Port | What |
 |---|---|
-| TCP 443 (`--listen`) | WSS: signaling at `/sig` (Noise XK inside), the WS relay at `/relay` |
+| TCP 443 (`--listen`) | WSS: signaling at `/sig` (Noise XK inside), the WS relay at `/relay`; the web pages and their API (`/`, `/admin`, `/api`) |
 | UDP 3478 (`--udp`, default `:<udp-port>`) | the UDP relay |
 
 Then give ycode the platform config (the same file on the host and on the device):
@@ -50,8 +52,10 @@ builds is the one the tests use.)
 libnpf does not verify the server's TLS certificate (libnpf security.md 7.1):
 the security is the Noise XK handshake inside, against the server key in the
 signed server list. So `--dev-tls` (a self-signed certificate made at start)
-is safe; `--cert FILE --key FILE` with a real certificate only makes the
-server look like an ordinary website. `--no-tls` serves plain `ws://` for a
+is safe for ycode; `--cert FILE --key FILE` with a real certificate only makes the
+server look like an ordinary website. **The web pages need a real certificate**
+(browsers refuse a self-signed one): give `--cert`/`--key`, or run `--no-tls`
+behind a proxy that has one (Caddy, nginx). `--no-tls` serves plain `ws://` for a
 TLS-terminating proxy in front (then `init --no-tls` so the list says `ws://`,
 or keep `wss://` in the list and let the proxy terminate it).
 
@@ -64,7 +68,8 @@ or keep `wss://` in the list and let the proxy terminate it).
 | `serverlist --data DIR [--url wss://...] [--relay-ws wss://...] [--relay-udp IP:PORT,...\|-]` | signs a new server list (a higher serial: nodes refuse a lower one); restart `serve` to hand it out (nodes get it at their next login) |
 | `config --data DIR [--link]` | the platform config for ycode |
 | `model-cred --data DIR` | the model credential `NPFV2...` alone |
-| `account add --data DIR --login LOGIN --password PW [--name NAME]` | an account (works while `serve` runs: the server reads the file again) |
+| `account add --data DIR --login LOGIN --password PW [--name NAME] [--admin]` | an account (works while `serve` runs: the server reads the file again); `--admin`: it may use the console |
+| `account admin --data DIR LOGIN on\|off` | give or take the console |
 
 Policy flags of `serve`: `--share-needs-owner` (default `true`: a host makes
 share codes only when an account is its owner; ycode's design),
@@ -73,12 +78,37 @@ tier), `--redirect ID` (every login is told to move to server `ID`;
 maintenance and tests). Set `YCODE_PLATFORM_DEBUG=1` to log every relayed
 datagram.
 
+### The web pages
+
+`web/` is a React app (Vite, TypeScript, React Router, TanStack Query,
+Tailwind) in the look of ycode's website; `pnpm -C web build` writes `web/dist`,
+which the binary embeds (`web/embed.go`). `web/dist` is committed, so a plain
+`go build` serves the pages; rebuild it after changing `web/src`. Node is only
+needed to build them, never to run the platform.
+
+| Who | Path | What |
+|---|---|---|
+| everyone | `/` | what the platform is, its link for ycode, the three steps |
+| a user | `/account` | their computers (rename, take out of the account), the computers' share codes (void), where they are logged in (sign out), their web sessions, profile and password |
+| an admin | `/admin` | the numbers now (hosts and devices online, sessions, relay allocations, bytes relayed today), devices (search, disable, unfreeze, clear the owner), accounts (create, reset the password, disable, admin, delete), invites, call records, settings (sign-up), the audit log |
+
+The first admin: `ycode-platform account add --admin ...` or `account admin LOGIN on`.
+Sign-up (`--signup`, then the console's setting): `invite` (default: a link
+from the console), `open` or `off`. No email is sent. The web session is an
+HttpOnly cookie (its SHA-256 kept in `state.json`); every change carries a
+CSRF value and a same-site Origin; the console wants a login from the last 12
+hours; logins are rate limited; every console change goes to `audit.jsonl`.
+
+`pnpm -C web dev` serves the app with `/api` proxied to a running platform
+(`PLATFORM=https://127.0.0.1:8443`).
+
 ### The data directory
 
 | File | |
 |---|---|
 | `keys.json` (0600) | every key (seeds, base64url) and certificate: `root` (signs only the intermediates: keep a copy offline), `issuer` (signs node and account certificates and server lists: needed online), `vendor_issuer`, `vendor`, `models[]` (the `ycode` model credential), `server` (the Noise key whose public half is in the server list), the URLs and the current signed list |
-| `state.json` (0600) | nodes (number, key, serial, hardware item hashes, key generation, owner), accounts (argon2id password hashes, their terminals' logins), share locators |
+| `state.json` (0600) | nodes (number, key, serial, hardware item hashes, key generation, owner), accounts (argon2id password hashes, their terminals' logins, admin, disabled), share locators, the web sessions (SHA-256 of their tokens), invites (hashes), the settings |
+| `audit.jsonl` | the console's changes: time, who, what, on what, from which IP |
 | `calls.jsonl` | one call record per line: start, accept, end, reason, who ended it, both sides' identity and source IP, the program, relay modes, relayed bytes each way |
 
 Back up `keys.json`: without it every host must enrol again and every device
@@ -135,6 +165,9 @@ Against libnpf 0.9.28's protocol (`docs/protocol/signaling.md`,
 - **Share codes**: `share_new` (an owner needed, 16 live a node), `share_del`,
   `share_sync`, `share_resolve` (10 a minute per connection and per IP;
   unknown, expired and an owner changed are the same `not_found`).
+
+The web pages (above): accounts made by sign-up or in the console as well, an
+account's `admin` and `disabled` (refused at every login, signaling included).
 
 Not implemented (later): UDP signaling carriage, NAT probing and hole
 punching, plans and quotas (one free tier), multiple servers, hosted trust

@@ -1,0 +1,66 @@
+@import "tailwindcss";
+
+/* The website's colors and type (code.yai.best, ycode-site/assets/css/site.css): dark only. */
+@theme {
+  --color-bg: #08090b;
+  --color-bg2: #0d0f12;
+  --color-card: #0f1114;
+  --color-text: #eceef1;
+  --color-muted: #9097a2;
+  --color-dim: #5b616b;
+  --color-line: #1f2227;
+  --color-line2: #2c3038;
+  --color-run: #6aa5ff;
+  --color-wait: #f0a43a;
+  --color-err: #f0645a;
+  --color-rev: #45c08a;
+  --color-soft: #c3c8cf;
+  --color-paper: #eef0f3;
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, "JetBrains Mono", SFMono-Regular, Menlo, monospace;
+  --radius-none: 0;
+}
+
+@layer base {
+  html { background: var(--color-bg); color-scheme: dark; }
+  body { @apply bg-bg text-text font-sans antialiased; font-size: 15px; line-height: 1.6; }
+  ::selection { background: rgba(106, 165, 255, .35); }
+  :focus-visible { outline: 1px solid var(--color-run); outline-offset: 2px; }
+}
+
+@layer components {
+  /* mono capital labels, as the website's navigation and section heads */
+  .cap { font: 500 11.5px/1 var(--font-mono); letter-spacing: .16em; text-transform: uppercase; }
+  .wrap { @apply mx-auto w-full max-w-[1180px] px-4 md:px-10; }
+
+  .btn { @apply inline-flex h-10 cursor-pointer items-center justify-center gap-2.5 border border-transparent px-4 whitespace-nowrap transition-colors disabled:cursor-default disabled:opacity-40; }
+  .btn-sm { @apply h-8 px-2.5 text-[13px]; }
+  .btn-go { @apply bg-paper text-[#0b0c0e] hover:bg-white; }
+  .btn-ghost { @apply border-line2 text-[#d6d9de] hover:border-[#4b515b] hover:text-white; }
+  .btn-danger { @apply border-err/45 text-[#f39a90] hover:border-err hover:bg-err/10 hover:text-white; }
+  .btn-link { @apply cursor-pointer text-muted underline underline-offset-3 hover:text-text; }
+
+  .field { @apply h-[42px] w-full border border-line2 bg-bg2 px-3 text-text outline-none placeholder:text-dim focus:border-run focus:ring-1 focus:ring-run; }
+  .field-sm { @apply h-8 text-[13px]; }
+
+  .tag { @apply inline-block border border-line2 px-1.5 py-1 align-[2px] font-mono text-[10.5px] leading-none tracking-[.12em] text-muted uppercase; }
+  .tag-blue { @apply border-run/45 text-run; }
+  .tag-red { @apply border-err/45 text-[#f39a90]; }
+  .tag-amber { @apply border-wait/45 text-wait; }
+
+  .dot { @apply inline-flex items-center gap-2; }
+  .dot::before { content: ""; @apply size-2 rounded-full bg-dim; }
+  .dot-on::before { @apply bg-rev; box-shadow: 0 0 0 3px rgba(69, 192, 138, .15); }
+  .dot-warn::before { @apply bg-wait; }
+  .dot-bad::before { @apply bg-err; }
+
+  /* cards in a hairline grid: the gaps are the lines */
+  .hairgrid { @apply grid gap-px border border-line bg-line; }
+  .hairgrid > * { @apply bg-bg p-[22px]; }
+
+  .tbl { @apply w-full border-collapse text-sm; }
+  .tbl th { @apply border-b border-line bg-bg2 px-3.5 py-2.5 text-left font-mono text-[11px] font-medium tracking-[.14em] whitespace-nowrap text-dim uppercase; }
+  .tbl td { @apply border-b border-line px-3.5 py-2.5 align-middle whitespace-nowrap; }
+  .tbl tbody tr:last-child td { @apply border-b-0; }
+  .tbl tbody tr:hover { background: #0b0d10; }
+}

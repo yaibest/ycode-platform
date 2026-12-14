@@ -11,7 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
+
 	"strings"
 	"syscall"
 
@@ -32,12 +32,16 @@ const usage = `ycode-platform: the platform ycode's remote mode reaches hosts th
         the platform config JSON ycode imports (or its ycode://platform/... link)
   ycode-platform model-cred --data DIR [--model ycode]
         the model credential NPFV2... the hosts enrol with
-  ycode-platform account add --data DIR --login LOGIN --password PASSWORD [--name NAME]
-        an account (owner of the hosts that log in to it)
+  ycode-platform account add --data DIR --login LOGIN --password PASSWORD [--name NAME] [--admin]
+        an account (owner of the hosts that log in to it); --admin: it may use the web console
+  ycode-platform account admin --data DIR LOGIN on|off
+        give or take the web console (/admin)
 
 TLS: --cert FILE --key FILE, or --dev-tls (a self-signed certificate: libnpf does not
 verify TLS, security.md 7.1), or --no-tls (plain ws:// behind a TLS proxy).
-Policy: --share-needs-owner (default true), --relay-needs-owner (default false).
+Policy: --share-needs-owner (default true), --relay-needs-owner (default false),
+--signup off|invite|open (the web sign-up at first start, default invite; then the console's setting).
+The web pages: the users' at /, the console at /admin (an account with --admin).
 `
 
 func die(f string, a ...any) {
@@ -157,6 +161,7 @@ func serve(args []string) {
 	fs.IntVar(&cfg.Redirect, "redirect", 0, "tests, maintenance: tell every node logging in to move to this server id")
 	fs.BoolVar(&cfg.ShareNeedsOwner, "share-needs-owner", true, "share codes only for hosts with an owner account")
 	fs.BoolVar(&cfg.RelayNeedsOwner, "relay-needs-owner", false, "relays only to hosts with an owner account")
+	fs.StringVar(&cfg.Signup, "signup", "invite", "web sign-up when the console has not set it: off, invite, open")
 	initFlags(fs, &o)
 	fs.Parse(args)
 	if cfg.Data == "" {
@@ -257,19 +262,32 @@ func modelCred(args []string) {
 }
 
 func account(args []string) {
+	if len(args) >= 1 && args[0] == "admin" { // account admin --data DIR LOGIN on|off
+		fs := flag.NewFlagSet("account admin", flag.ExitOnError)
+		dir := fs.String("data", "", "the data directory")
+		fs.Parse(args[1:])
+		if fs.NArg() != 2 || (fs.Arg(1) != "on" && fs.Arg(1) != "off") {
+			die("account admin --data DIR LOGIN on|off")
+		}
+		if err := server.SetAdmin(*dir, fs.Arg(0), fs.Arg(1) == "on"); err != nil {
+			die("%v", err)
+		}
+		fmt.Printf("%s: admin %s\n", fs.Arg(0), fs.Arg(1))
+		return
+	}
 	if len(args) < 1 || args[0] != "add" {
-		die("account add --data DIR --login LOGIN --password PASSWORD [--name NAME]")
+		die("account add --data DIR --login LOGIN --password PASSWORD [--name NAME] [--admin]\n  account admin --data DIR LOGIN on|off")
 	}
 	fs := flag.NewFlagSet("account add", flag.ExitOnError)
 	dir := fs.String("data", "", "the data directory")
 	login := fs.String("login", "", "the login name (an email address, a name)")
 	pw := fs.String("password", "", "the password (8 characters at least)")
 	name := fs.String("name", "", "the display name")
+	admin := fs.Bool("admin", false, "may use the web console (/admin)")
 	fs.Parse(args[1:])
-	id, err := server.AddAccount(*dir, *login, *name, *pw)
+	id, err := server.AddAccount(*dir, *login, *name, *pw, *admin)
 	if err != nil {
 		die("%v", err)
 	}
 	fmt.Println("account " + id)
-	_ = strconv.Itoa
 }

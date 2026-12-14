@@ -40,15 +40,32 @@ func checkPassword(stored, pw string) bool {
 	return subtle.ConstantTimeCompare(h, want) == 1
 }
 
-// AddAccount: the operator's command (ycode-platform account add).
-func AddAccount(dir, login, name, password string) (string, error) {
-	st, err := OpenStore(dir)
-	if err != nil {
-		return "", err
+var (
+	errLoginTaken = errors.New("that login exists")
+	errLoginBad   = errors.New("a login of 3 to 64 characters, no spaces")
+	errPwShort    = errors.New("a password of 8 characters at least")
+	errInviteGone = errors.New("the invite is used up")
+)
+
+func okLogin(l string) bool {
+	return len(l) >= 3 && len(l) <= 64 && !strings.ContainsAny(l, " \t\r\n\x00")
+}
+
+// newAccount adds one to st (under the store's lock); its id
+func newAccount(st *State, login, name, email, password string, admin bool) (string, error) {
+	login = strings.TrimSpace(login)
+	if !okLogin(login) {
+		return "", errLoginBad
 	}
-	if login == "" || len(password) < 8 {
-		return "", errors.New("a login and a password of 8 characters at least")
+	if len(password) < 8 {
+		return "", errPwShort
 	}
+	for _, a := range st.Accounts {
+		if strings.EqualFold(a.Login, login) {
+			return "", errLoginTaken
+		}
+	}
+	name = strings.TrimSpace(name)
 	if name == "" {
 		name = login
 		if i := strings.IndexByte(login, '@'); i > 0 {
@@ -56,30 +73,59 @@ func AddAccount(dir, login, name, password string) (string, error) {
 		}
 	}
 	var id string
+	for {
+		var b [8]byte
+		npf.Random(b[:])
+		v := npf.LE64(b[:]) % 1000000000000
+		if v < 1000 {
+			continue
+		}
+		id = strconv.FormatUint(v, 10)
+		if st.Accounts[id] == nil {
+			break
+		}
+	}
+	st.Accounts[id] = &AccountRec{ID: id, Login: login, Name: clip(name, 64), Email: clip(strings.TrimSpace(email), 128),
+		PwHash: hashPassword(password), Created: nowS(), Terminals: map[string]string{}, Admin: admin}
+	return id, nil
+}
+
+// AddAccount: the operator's command (ycode-platform account add).
+func AddAccount(dir, login, name, password string, admin bool) (string, error) {
+	st, err := OpenStore(dir)
+	if err != nil {
+		return "", err
+	}
+	var id string
+	err2 := st.Do(func(s *State) bool {
+		id, err = newAccount(s, login, name, "", password, admin)
+		return err == nil
+	})
+	if err == nil {
+		err = err2
+	}
+	return id, err
+}
+
+// SetAdmin: the operator's command (ycode-platform account admin LOGIN on|off).
+func SetAdmin(dir, login string, on bool) error {
+	st, err := OpenStore(dir)
+	if err != nil {
+		return err
+	}
+	found := false
 	err = st.Do(func(s *State) bool {
 		for _, a := range s.Accounts {
 			if strings.EqualFold(a.Login, login) {
-				err = errors.New("that login exists")
-				return false
+				a.Admin, found = on, true
 			}
 		}
-		for {
-			var b [8]byte
-			npf.Random(b[:])
-			v := npf.LE64(b[:]) % 1000000000000
-			if v < 1000 {
-				continue
-			}
-			id = strconv.FormatUint(v, 10)
-			if s.Accounts[id] == nil {
-				break
-			}
-		}
-		s.Accounts[id] = &AccountRec{ID: id, Login: login, Name: name, PwHash: hashPassword(password), Created: nowS(),
-			Terminals: map[string]string{}}
-		return true
+		return found
 	})
-	return id, err
+	if err == nil && !found {
+		err = errors.New("no such login")
+	}
+	return err
 }
 
 func maskLogin(l string) string {
@@ -201,7 +247,7 @@ func (s *Server) onAccountLogin(c *Conn, m *Msg) {
 		}
 		return false
 	})
-	if acct == nil || !checkPassword(acct.PwHash, d.Password) {
+	if acct == nil || !checkPassword(acct.PwHash, d.Password) || acct.Disabled != "" {
 		c.fail(m, "unauthenticated", "credentials")
 		return
 	}

@@ -1,0 +1,339 @@
+package server
+
+import (
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// The users' API: who is logged in, log in, sign up, the account (its
+// computers and their share codes, the computers it is logged in on, its web
+// sessions, its password and profile).
+
+type meUser struct {
+	ID    string `json:"id"`
+	Login string `json:"login"`
+	Name  string `json:"name"`
+	Email string `json:"email"`
+	Admin bool   `json:"admin"`
+	Fresh bool   `json:"fresh"` // logged in recently enough for the console
+}
+
+func (w *web) me(q *req) {
+	out := obj{"platform": obj{"name": w.s.keys.Name, "link": w.platformLink()}, "signup": w.signupMode(), "user": nil, "csrf": ""}
+	if q.in() {
+		out["user"] = meUser{ID: q.acct.ID, Login: q.acct.Login, Name: q.acct.Name, Email: q.acct.Email, Admin: q.acct.Admin,
+			Fresh: nowS()-q.sess.Created < int64(adminFresh.Seconds())}
+		out["csrf"] = q.sess.CSRF
+	}
+	q.ok(out)
+}
+
+func (w *web) login(q *req) {
+	var d struct{ Login, Password string }
+	if !q.body(&d) {
+		return
+	}
+	login := strings.TrimSpace(d.Login)
+	if !w.s.lim.allow("weblogin-ip:"+q.ip(), webLoginPerIP) || !w.s.lim.allow("weblogin:"+strings.ToLower(login), webLoginPerLogin) {
+		q.fail(http.StatusTooManyRequests, "err_rate")
+		return
+	}
+	var acct *AccountRec
+	w.s.store.Do(func(st *State) bool {
+		for _, a := range st.Accounts {
+			if strings.EqualFold(a.Login, login) {
+				c := *a
+				acct = &c
+			}
+		}
+		return false
+	})
+	if acct == nil || !checkPassword(acct.PwHash, d.Password) {
+		q.fail(http.StatusUnauthorized, "err_credentials")
+		return
+	}
+	if acct.Disabled != "" {
+		q.fail(http.StatusForbidden, "err_disabled")
+		return
+	}
+	csrf := w.startSession(q, acct.ID)
+	q.ok(obj{"csrf": csrf})
+}
+
+func (w *web) logout(q *req) {
+	w.endSession(q)
+	q.ok(nil)
+}
+
+// invite: the invite a token names, when it can still be used (its key)
+func (w *web) invite(tok string) (string, bool) {
+	if tok == "" || len(tok) > 100 {
+		return "", false
+	}
+	h, ok := hashToken(tok), false
+	w.s.store.Do(func(st *State) bool {
+		inv := st.Invites[h]
+		ok = inv != nil && inv.Left > 0 && (inv.Expires == 0 || inv.Expires > nowS())
+		return false
+	})
+	return h, ok
+}
+
+func (w *web) inviteCheck(q *req) {
+	_, ok := w.invite(q.r.URL.Query().Get("code"))
+	q.ok(obj{"valid": ok, "signup": w.signupMode()})
+}
+
+func (w *web) signup(q *req) {
+	var d struct{ Invite, Login, Name, Email, Password string }
+	if !q.body(&d) {
+		return
+	}
+	mode := w.signupMode()
+	if mode == "off" {
+		q.fail(http.StatusForbidden, "err_signup_off")
+		return
+	}
+	if !w.s.lim.allow("websignup-ip:"+q.ip(), webSignupPerIP) {
+		q.fail(http.StatusTooManyRequests, "err_rate")
+		return
+	}
+	invKey, ok := w.invite(d.Invite)
+	if mode == "invite" && !ok {
+		q.fail(http.StatusForbidden, "err_invite")
+		return
+	}
+	var id string
+	var err error
+	w.s.store.Do(func(st *State) bool {
+		if mode == "invite" {
+			inv := st.Invites[invKey]
+			if inv == nil || inv.Left <= 0 {
+				err = errInviteGone
+				return false
+			}
+			if id, err = newAccount(st, d.Login, d.Name, d.Email, d.Password, false); err != nil {
+				return false
+			}
+			inv.Left--
+			inv.Used++
+			return true
+		}
+		id, err = newAccount(st, d.Login, d.Name, d.Email, d.Password, false)
+		return err == nil
+	})
+	switch err {
+	case nil:
+	case errLoginTaken:
+		q.fail(http.StatusConflict, "err_login_taken")
+		return
+	case errLoginBad:
+		q.fail(http.StatusBadRequest, "err_login_bad")
+		return
+	case errPwShort:
+		q.fail(http.StatusBadRequest, "err_pw_short")
+		return
+	default:
+		q.fail(http.StatusForbidden, "err_invite")
+		return
+	}
+	w.s.logf("web: account %s signed up (%s)", id, mode)
+	csrf := w.startSession(q, id)
+	q.ok(obj{"csrf": csrf})
+}
+
+// ---- the account ----
+
+type shareRow struct {
+	Locator string `json:"locator"`
+	Expires int64  `json:"expires"`
+	Uses    int    `json:"uses"`
+}
+
+type devRow struct {
+	Number   uint64     `json:"number"`
+	Name     string     `json:"name"`
+	Host     string     `json:"host"`
+	Model    string     `json:"model"`
+	Enrolled int64      `json:"enrolled"`
+	LastSeen int64      `json:"last_seen"`
+	Online   bool       `json:"online"`
+	Since    int64      `json:"since,omitempty"`
+	IP       string     `json:"ip,omitempty"`
+	Shares   []shareRow `json:"shares"`
+}
+
+type termRow struct {
+	FP     string `json:"fp"`
+	What   string `json:"what"`
+	Number uint64 `json:"number"` // the node it is, 0 a client (a phone, a console)
+	Online bool   `json:"online"`
+}
+
+type sessRow struct {
+	ID      string `json:"id"` // the hash's first 12 hex
+	Current bool   `json:"current"`
+	Created int64  `json:"created"`
+	Last    int64  `json:"last"`
+	IP      string `json:"ip"`
+	UA      string `json:"ua"`
+}
+
+func hostName(r *NodeRec) string {
+	var h struct {
+		Hostname string `json:"hostname"`
+	}
+	jsonUnmarshal([]byte(r.Host), &h)
+	return h.Hostname
+}
+
+// mine: the account's computers, their share codes, its terminals and web sessions
+func (w *web) mine(acct, current string) ([]devRow, []termRow, []sessRow) {
+	devs, terms, sess := []devRow{}, []termRow{}, []sessRow{}
+	w.s.store.Do(func(st *State) bool {
+		for _, r := range sortedNodes(st, func(r *NodeRec) bool { return r.Owner == acct }) {
+			d := devRow{Number: r.Number, Name: r.Name, Host: hostName(&r), Model: r.Model, Enrolled: r.Enrolled, LastSeen: r.LastSeen, Shares: []shareRow{}}
+			for _, sh := range st.Shares {
+				if sh.Node == strconv.FormatUint(r.Number, 10) && (sh.Expires == 0 || sh.Expires > nowS()) {
+					d.Shares = append(d.Shares, shareRow{sh.Locator, sh.Expires, sh.Uses})
+				}
+			}
+			sort.Slice(d.Shares, func(i, j int) bool { return d.Shares[i].Expires < d.Shares[j].Expires })
+			devs = append(devs, d)
+		}
+		if a := st.Accounts[acct]; a != nil {
+			for fp := range a.Terminals {
+				t := termRow{FP: fp}
+				for _, r := range st.Nodes {
+					if nodeFP(r) == fp {
+						t.Number, t.What = r.Number, r.Name
+						if t.What == "" {
+							t.What = hostName(r)
+						}
+					}
+				}
+				terms = append(terms, t)
+			}
+		}
+		for h, s := range st.WebSessions {
+			if s.Account == acct {
+				sess = append(sess, sessRow{ID: h[:12], Current: h == current, Created: s.Created, Last: s.Last, IP: s.IP, UA: s.UA})
+			}
+		}
+		return false
+	})
+	for i := range devs {
+		if o, ok := w.s.onlineNode(devs[i].Number); ok {
+			devs[i].Online, devs[i].Since, devs[i].IP = true, o.Since.Unix(), o.IP
+		}
+	}
+	w.s.mu.Lock()
+	for i := range terms {
+		n, _ := strconv.ParseUint(terms[i].FP, 10, 64)
+		for _, c := range w.s.nodes {
+			terms[i].Online = terms[i].Online || c.fp == n
+		}
+		for _, c := range w.s.clients {
+			terms[i].Online = terms[i].Online || c.fp == n
+		}
+	}
+	w.s.mu.Unlock()
+	sort.Slice(terms, func(i, j int) bool { return terms[i].What > terms[j].What })
+	sort.Slice(sess, func(i, j int) bool { return sess[i].Last > sess[j].Last })
+	return devs, terms, sess
+}
+
+func (w *web) account(q *req) {
+	devs, terms, sess := w.mine(q.acct.ID, q.sessID)
+	q.ok(obj{"devices": devs, "terminals": terms, "sessions": sess})
+}
+
+func pathNum(q *req, k string) uint64 { n, _ := strconv.ParseUint(q.r.PathValue(k), 10, 64); return n }
+
+func (w *web) deviceRename(q *req) {
+	var d struct{ Name string }
+	if !q.body(&d) {
+		return
+	}
+	if !w.s.renameDevice(q.acct.ID, pathNum(q, "num"), d.Name) {
+		q.fail(http.StatusBadRequest, "err_name")
+		return
+	}
+	q.ok(nil)
+}
+
+func (w *web) deviceRemove(q *req) {
+	if !w.s.removeDevice(q.acct.ID, pathNum(q, "num")) {
+		q.fail(http.StatusNotFound, "err_not_found")
+		return
+	}
+	q.ok(nil)
+}
+
+func (w *web) shareDelete(q *req) {
+	if !w.s.deleteShare(q.acct.ID, q.r.PathValue("loc")) {
+		q.fail(http.StatusNotFound, "err_not_found")
+		return
+	}
+	q.ok(nil)
+}
+
+func (w *web) terminalSignout(q *req) {
+	if !w.s.signOutTerminal(q.acct.ID, q.r.PathValue("fp")) {
+		q.fail(http.StatusNotFound, "err_not_found")
+		return
+	}
+	q.ok(nil)
+}
+
+func (w *web) sessionSignout(q *req) {
+	which := q.r.PathValue("id") // a session's first 12 hex, or "others"
+	acct, cur := q.acct.ID, q.sessID
+	w.s.store.Do(func(st *State) bool {
+		for h, s := range st.WebSessions {
+			if s.Account == acct && h != cur && (which == "others" || (len(which) == 12 && strings.HasPrefix(h, which))) {
+				delete(st.WebSessions, h)
+			}
+		}
+		return true
+	})
+	q.ok(nil)
+}
+
+func (w *web) password(q *req) {
+	var d struct{ Old, New string }
+	if !q.body(&d) {
+		return
+	}
+	if !checkPassword(q.acct.PwHash, d.Old) {
+		q.fail(http.StatusForbidden, "err_old_pw")
+		return
+	}
+	if err := w.s.setPassword(q.acct.ID, d.New); err != nil {
+		q.fail(http.StatusBadRequest, "err_pw_short")
+		return
+	}
+	w.s.endAccountSessions(q.acct.ID, q.sessID)
+	q.ok(nil)
+}
+
+func (w *web) profile(q *req) {
+	var d struct{ Name, Email string }
+	if !q.body(&d) {
+		return
+	}
+	name, email, acct := clip(strings.TrimSpace(d.Name), 64), clip(strings.TrimSpace(d.Email), 128), q.acct.ID
+	w.s.store.Do(func(st *State) bool {
+		if a := st.Accounts[acct]; a != nil {
+			if name != "" {
+				a.Name = name
+			}
+			a.Email = email
+			return true
+		}
+		return false
+	})
+	q.ok(nil)
+}

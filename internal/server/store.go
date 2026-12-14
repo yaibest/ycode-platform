@@ -24,6 +24,35 @@ type State struct {
 	Accounts map[string]*AccountRec `json:"accounts"` // by account id
 	Shares   map[string]*ShareRec   `json:"shares"`   // by locator
 	Enrolled map[string]int         `json:"enrolled"` // model name -> enrolments
+
+	// the web pages (web.go): sessions by the SHA-256 of their token (hex), invites by the hash of theirs
+	WebSessions map[string]*WebSession `json:"web_sessions,omitempty"`
+	Invites     map[string]*InviteRec  `json:"invites,omitempty"`
+	Settings    Settings               `json:"settings"`
+}
+
+// Settings are the platform's own, changed in the console.
+type Settings struct {
+	Signup string `json:"signup,omitempty"` // off, invite, open ("" the serve flag's default)
+}
+
+type WebSession struct {
+	Account string `json:"account"`
+	Created int64  `json:"created"`
+	Last    int64  `json:"last"`
+	IP      string `json:"ip"`
+	UA      string `json:"ua"`
+	CSRF    string `json:"csrf"`
+}
+
+type InviteRec struct {
+	ID      string `json:"id"` // shown in the console (the hash's first 8 hex)
+	Created int64  `json:"created"`
+	Expires int64  `json:"expires"`
+	Left    int    `json:"left"`
+	Used    int    `json:"used"`
+	By      string `json:"by"` // the admin's account id
+	Note    string `json:"note,omitempty"`
 }
 
 type HwItem struct {
@@ -59,7 +88,10 @@ type AccountRec struct {
 	Name      string            `json:"name"`
 	PwHash    string            `json:"pw_hash"`
 	Created   int64             `json:"created"`
-	Terminals map[string]string `json:"terminals"` // key fingerprint (decimal) -> its login's lid (base64url)
+	Terminals map[string]string `json:"terminals"`          // key fingerprint (decimal) -> its login's lid (base64url)
+	Admin     bool              `json:"admin,omitempty"`    // may use the console (/admin)
+	Disabled  string            `json:"disabled,omitempty"` // a reason: refused at every login
+	Email     string            `json:"email,omitempty"`    // shown only (no mail is sent)
 }
 
 type ShareRec struct {
@@ -113,6 +145,12 @@ func (s *Store) fill() {
 	}
 	if s.S.Enrolled == nil {
 		s.S.Enrolled = map[string]int{}
+	}
+	if s.S.WebSessions == nil {
+		s.S.WebSessions = map[string]*WebSession{}
+	}
+	if s.S.Invites == nil {
+		s.S.Invites = map[string]*InviteRec{}
 	}
 }
 
