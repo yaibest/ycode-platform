@@ -646,6 +646,10 @@ export function Servers() {
     let res: Made | null = null
     if (await act(async () => { res = await post<Made>('/admin/nodes', f) }, t('ok_created'))) { setMade(res); refresh() }
   }
+  const regen = async (id: string) => {   /* the install command again: a new token, the made dialog again */
+    let res: Made | null = null
+    if (await act(async () => { res = await post<Made>(`/admin/nodes/${id}/token`) }, t('ok_done'))) { setMade(res); setOpen(true); refresh() }
+  }
   return (
     <>
       <PageHeader eyebrow={t('nav_console')} title={t('servers')} description={t('servers_p')}>
@@ -706,6 +710,8 @@ export function Servers() {
                 {n.disabled ? <Button variant="outline" size="sm" onClick={async () => { await act(() => post(`/admin/nodes/${n.id}/enable`)); refresh() }}>{t('enable')}</Button>
                   : <Button variant="outline" size="sm" onClick={async () => { await act(() => post(`/admin/nodes/${n.id}/disable`)); refresh() }}>{t('disable')}</Button>}
                 <NodeEdit node={n} onDone={refresh} />
+                <Confirm title={t('regen_node_t')} description={n.online ? t('regen_node_online_p') : t('regen_node_p')} action={t('regen_node')} onConfirm={() => regen(n.id)}
+                  trigger={<Button variant="outline" size="sm">{t('regen_node')}</Button>} />
                 <Confirm title={t('delete_node_t')} description={t('delete_node_p')} action={t('delete')} onConfirm={async () => { await act(() => post(`/admin/nodes/${n.id}/delete`)); refresh() }}
                   trigger={<Button variant="ghost" size="sm">{t('delete')}</Button>} />
               </CardFooter>

@@ -45,7 +45,9 @@ The settings come by the environment: `YCP_DOMAIN`, `YCP_PUBLIC`, `YCP_ADMIN`,
 `YCP_CONTROL`, `YCP_PUBLIC`, `YCP_REGION`.
 
 **Relay servers**: the console's "add relay server" gives two lines with the join
-token. The Linux one takes the script and the program from the platform itself
+token ("install command again" gives new ones: a new token, the old one void at
+once, a connected node let go; the same line on that machine installs over the
+old service). The Linux one takes the script and the program from the platform itself
 (`/install.sh`, `/install/`; its HTTPS is the trust, the checksums catch a broken
 download), finds the machine's public address (`/api/whoami`) and installs the
 `ycode-relay` unit, the token in `/etc/ycode-platform/ycode-relay.env` (0640, not

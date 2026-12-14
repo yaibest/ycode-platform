@@ -437,6 +437,7 @@ func (w *web) nodeRoutes(h func(string, func(*req))) {
 	h("GET /api/admin/nodes", w.admin(w.adminNodes))
 	h("POST /api/admin/nodes", w.admin(w.adminNodeNew))
 	h("POST /api/admin/nodes/{id}/edit", w.admin(w.adminNodeEdit))
+	h("POST /api/admin/nodes/{id}/token", w.admin(w.adminNodeToken))
 	h("POST /api/admin/nodes/{id}/{op}", w.admin(w.adminNodeOp))
 	h("GET /api/nodes", w.user(w.userNodes))
 }
@@ -483,30 +484,72 @@ func (w *web) adminNodeNew(q *req) {
 	var idb [6]byte
 	npf.Random(idb[:])
 	id := "rn" + hex.EncodeToString(idb[:])
-	var sec [24]byte
-	npf.Random(sec[:])
-	secret := npf.B64(sec[:])
-	token := id + "." + secret
-	key := nodeKey(secret)
+	token, hash, key := newNodeToken(id)
 	w.s.store.Do(func(st *State) bool {
-		st.RelayNodes[id] = &RelayNodeRec{ID: id, Name: d.Name, Region: d.Region, Tier: normTier(d.Tier), Hash: hashToken(token), Key: npf.B64(key[:]), Created: nowS()}
+		st.RelayNodes[id] = &RelayNodeRec{ID: id, Name: d.Name, Region: d.Region, Tier: normTier(d.Tier), Hash: hash, Key: key, Created: nowS()}
 		return true
 	})
 	w.did(q, "node_new", id)
+	q.ok(w.nodeInstall(id, token, d.Region))
+}
+
+// newNodeToken: a join token "<id>.<secret>", its hash (kept) and the key derived from its secret (kept)
+func newNodeToken(id string) (token, hash, key string) {
+	var sec [24]byte
+	npf.Random(sec[:])
+	secret := npf.B64(sec[:])
+	token = id + "." + secret
+	k := nodeKey(secret)
+	return token, hashToken(token), npf.B64(k[:])
+}
+
+// nodeInstall: the console's answer with a node's token and its install lines (the token: in this answer only. The
+// Linux line takes the script and the program from this platform; the container's gets the token by its
+// environment, and its address must be filled in)
+func (w *web) nodeInstall(id, token, region string) obj {
 	ctl := strings.Replace(w.s.keys.URL, "/sig", "/node", 1)
 	base := w.s.publicBase()
-	region := ""
-	if d.Region != "" {
-		region = " --region " + d.Region
+	reg := ""
+	if region != "" {
+		reg = " --region " + region
 	}
-	// (the token: in this answer only. The Linux line takes the script and the program from this platform; the
-	// container's gets the token by its environment, and its address must be filled in)
-	q.ok(obj{"id": id, "token": token,
-		"linux": "curl -fsSL " + base + "/install.sh | sudo sh -s -- relay --token " + token + region,
+	return obj{"id": id, "token": token,
+		"linux": "curl -fsSL " + base + "/install.sh | sudo sh -s -- relay --token " + token + reg,
 		"docker": "docker run -d --name ycode-relay --restart unless-stopped -p 443:443 -p 3478:3478/udp -e YCP_JOIN=" + token +
-			" -e YCP_CONTROL=" + ctl + " -e YCP_PUBLIC=<THIS-HOST>" + map[bool]string{true: " -e YCP_REGION=" + d.Region, false: ""}[d.Region != ""] +
+			" -e YCP_CONTROL=" + ctl + " -e YCP_PUBLIC=<THIS-HOST>" + map[bool]string{true: " -e YCP_REGION=" + region, false: ""}[region != ""] +
 			" " + map[bool]string{true: w.s.cfg.Image, false: "ycode-platform"}[w.s.cfg.Image != ""] + " relay --dev-tls",
-		"command": "ycode-platform relay --join " + token + " --control " + ctl + " --public <THIS-HOST> --listen :443 --udp :3478 --dev-tls"})
+		"command": "ycode-platform relay --join " + token + " --control " + ctl + " --public <THIS-HOST> --listen :443 --udp :3478 --dev-tls"}
+}
+
+// POST /api/admin/nodes/{id}/token: the install command again (the token is kept hashed: it cannot be shown again).
+// A new token: the old one stops working now; the node's key comes from it, so a node that was installed must be
+// installed again with the new line (connected now: its connection ends)
+func (w *web) adminNodeToken(q *req) {
+	id := q.r.PathValue("id")
+	token, hash, key := newNodeToken(id)
+	region := ""
+	ok := false
+	w.s.store.Do(func(st *State) bool {
+		x := st.RelayNodes[id]
+		if x == nil {
+			return false
+		}
+		x.Hash, x.Key, region, ok = hash, key, x.Region, true
+		return true
+	})
+	if !ok {
+		q.fail(http.StatusNotFound, "err_not_found")
+		return
+	}
+	r := w.s.relay
+	r.mu.Lock()
+	n := r.nodes[id]
+	r.mu.Unlock()
+	if n != nil {
+		n.close()
+	}
+	w.did(q, "node_token", id)
+	q.ok(w.nodeInstall(id, token, region))
 }
 
 func (w *web) adminNodeOp(q *req) {

@@ -659,3 +659,55 @@ func TestRelayPref(t *testing.T) {
 		t.Fatalf("fallback: %v %v", sel.missed, out)
 	}
 }
+
+// TestNodeToken: the install command again: a new token; the node on the old one is let go and cannot come back with
+// it; the new one joins
+func TestNodeToken(t *testing.T) {
+	p := newPlat(t, nil)
+	AddAccount(p.dir, "admin", "", "adminpass1", true)
+	a := p.web()
+	a.login("admin", "adminpass1")
+	_, out := a.do("POST", "/api/admin/nodes", obj{"name": "edge", "region": "lab"}, nil)
+	id, old := out["id"].(string), out["token"].(string)
+	run := func(tok string) context.CancelFunc {
+		ctx, cancel := context.WithCancel(context.Background())
+		go RunRelayNode(ctx, NodeConfig{Join: tok, Control: "ws://" + p.addr + "/node", Public: "127.0.0.1", Listen: "127.0.0.1:0",
+			UDP: []string{"127.0.0.1:0"}, UDPPort: 1, TCPPort: 1, NoTLS: true, Capacity: 10})
+		return cancel
+	}
+	wait := func(n int) bool {
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			if p.s.relay.nodesOnline() == n {
+				return true
+			}
+		}
+		return false
+	}
+	stopOld := run(old)
+	defer stopOld()
+	if !wait(1) {
+		t.Fatal("the node did not join")
+	}
+	st, out := a.do("POST", "/api/admin/nodes/"+id+"/token", obj{}, nil)
+	fresh, _ := out["token"].(string)
+	linux, _ := out["linux"].(string)
+	if st != 200 || fresh == "" || fresh == old || !strings.HasPrefix(fresh, id+".") || !strings.Contains(linux, fresh) || !strings.Contains(linux, "--region lab") {
+		t.Fatalf("token again: %d %v", st, out)
+	}
+	if !wait(0) {
+		t.Fatal("the node on the old token kept its connection")
+	}
+	time.Sleep(1500 * time.Millisecond) // (the old one tries again: refused)
+	if p.s.relay.nodesOnline() != 0 {
+		t.Fatal("the old token joined again")
+	}
+	stopOld()
+	stopNew := run(fresh)
+	defer stopNew()
+	if !wait(1) {
+		t.Fatal("the new token did not join")
+	}
+	if st, _ := a.do("POST", "/api/admin/nodes/nope/token", obj{}, nil); st != 404 {
+		t.Fatalf("an unknown node: %d", st)
+	}
+}
