@@ -177,6 +177,14 @@ by the app request `relay_nodes`, probes them and reports with `probe_report`;
 `GET /api/nodes` and the users' "Relay nodes" page show the nodes and what each
 of their computers measured.
 
+**The relay node choice**: an account chooses one (`relay_pref`: the web page's
+`POST /api/account/relay`, or a computer of the account's app request
+`relay_pref_set`; who, when and the one before are kept). Its calls' relays go
+there when it can take them, else to the automatic one (the nearest by what the
+called computer measured, then the one with the most room), the choice then shown
+as `fallback`. Every computer of the account follows from its next call; calls
+running stay where they are (libnpf has no platform-initiated relay move).
+
 **Relay servers**: the console adds one and shows a join token; on that
 machine `ycode-platform relay --join TOKEN --control wss://PLATFORM/node`
 connects back (a challenge, then every message sealed with XChaCha20-Poly1305
