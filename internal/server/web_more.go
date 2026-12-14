@@ -294,7 +294,7 @@ func (w *web) adminPlanSave(q *req) {
 	}
 	p.Name = clip(strings.TrimSpace(p.Name), 40)
 	p.Desc = clip(strings.TrimSpace(p.Desc), 300)
-	p.Tiers = normTiers(p.Tiers)
+	p.Tiers = nil
 	if p.Level < 0 || p.Level > 99 || p.Name == "" || p.MonthlyBytes < 0 || p.RelayKbps < 0 || p.MaxHosts < 0 || len(p.Prices) > 12 {
 		q.fail(http.StatusBadRequest, "err_bad_request")
 		return

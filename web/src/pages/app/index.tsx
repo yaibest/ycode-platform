@@ -594,7 +594,7 @@ export function LinkPage() {
 
 /** /app/nodes: the relay servers, which the plan includes, and how far each is from the user's computers */
 export function NodesPage() {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
   const r = useQuery({ queryKey: ['user-nodes'], queryFn: () => get<NodesData>('/nodes'), refetchInterval: 30_000 })
   const comps = r.data?.computers ?? []
   const [pick, setPick] = useState(0)
@@ -626,7 +626,7 @@ export function NodesPage() {
           </CardHeader>
           <CardContent className="overflow-x-auto">
             <Table>
-              <TableHeader><TableRow><TableHead className="w-24">{t('pref_use')}</TableHead><TableHead>{t('name')}</TableHead><TableHead>{t('tier')}</TableHead><TableHead>{t('status')}</TableHead><TableHead className="text-right">{t('load')}</TableHead><TableHead className="text-right">RTT</TableHead></TableRow></TableHeader>
+              <TableHeader><TableRow><TableHead className="w-24">{t('pref_use')}</TableHead><TableHead>{t('name')}</TableHead><TableHead>{t('plan')}</TableHead><TableHead>{t('status')}</TableHead><TableHead className="text-right">{t('load')}</TableHead><TableHead className="text-right">RTT</TableHead></TableRow></TableHeader>
               <TableBody>
                 <TableRow>
                   <TableCell>{!d?.pref && <Badge>{t('pref_chosen')}</Badge>}</TableCell>
@@ -637,8 +637,8 @@ export function NodesPage() {
                   return (
                     <TableRow key={n.id} className={n.in_plan ? '' : 'text-muted-foreground'}>
                       <TableCell>{d?.pref === n.id && <Badge>{t('pref_chosen')}</Badge>}</TableCell>
-                      <TableCell><div className="flex min-w-0 flex-col"><span className="truncate font-medium">{n.name}</span>{n.region && <span className="text-xs text-muted-foreground">{n.region}</span>}</div></TableCell>
-                      <TableCell><Badge variant={n.in_plan ? 'secondary' : 'outline'}>{n.tier}</Badge>{!n.in_plan && <span className="ml-2 text-xs">{t('not_in_plan')}</span>}</TableCell>
+                      <TableCell><div className="flex min-w-0 flex-col"><span className="truncate font-medium">{n.name}</span>{n.region && <span className="text-xs text-muted-foreground">{(lang === 'zh' ? n.region_zh || n.region_en : n.region_en || n.region_zh) || n.region}</span>}</div></TableCell>
+                      <TableCell>{n.in_plan ? <Badge variant="secondary">{t('in_plan')}</Badge> : <Badge variant="outline">{t('not_in_plan')}</Badge>}</TableCell>
                       <TableCell><OnlineBadge online={n.online} /></TableCell>
                       <TableCell className="text-right tabular-nums">{n.online ? `${n.load}%` : '—'}</TableCell>
                       <TableCell className="text-right tabular-nums">{!m ? '—' : m.rtt_ms < 0 ? t('no_answer') : `${m.rtt_ms} ms${m.loss ? ` · ${t('loss')} ${m.loss}%` : ''}`}</TableCell>

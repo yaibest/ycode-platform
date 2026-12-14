@@ -3,7 +3,7 @@ import { lazy, StrictMode, Suspense, type ComponentType, type ReactNode } from '
 import { createRoot } from 'react-dom/client'
 import { createBrowserRouter, Navigate, RouterProvider, useLocation } from 'react-router'
 import {
-  ActivityIcon, CircleDollarSignIcon, FileClockIcon, GaugeIcon, KeyRoundIcon, LaptopIcon, LayoutDashboardIcon, MailPlusIcon,
+  ActivityIcon, CircleDollarSignIcon, GlobeIcon, FileClockIcon, GaugeIcon, KeyRoundIcon, LaptopIcon, LayoutDashboardIcon, MailPlusIcon,
   MonitorIcon, PlusCircleIcon, ReceiptIcon, ServerIcon, Settings2Icon, ShareIcon, ShieldCheckIcon, SlidersHorizontalIcon,
   UserCogIcon, UsersIcon,
 } from 'lucide-react'
@@ -20,8 +20,8 @@ const appPage = (name: string) => lazy(() => import('@/pages/app').then(m => ({ 
 const adminPage = (name: string) => lazy(() => import('@/pages/admin').then(m => ({ default: (m as unknown as Record<string, ComponentType>)[name] })))
 const [Overview, Computers, AddComputer, Shares, PlanPage, Security, SettingsPage, LinkPage, NodesPage] =
   ['Overview', 'Computers', 'AddComputer', 'Shares', 'PlanPage', 'Security', 'SettingsPage', 'LinkPage', 'NodesPage'].map(appPage)
-const [Dashboard, Devices, DeviceDetail, Accounts, AccountDetail, Plans, Subscriptions, Invites, Servers, Calls, RegistrationSettings, PlatformSettings, AuditPage] =
-  ['Dashboard', 'Devices', 'DeviceDetail', 'Accounts', 'AccountDetail', 'Plans', 'Subscriptions', 'Invites', 'Servers', 'Calls', 'RegistrationSettings', 'PlatformSettings', 'AuditPage'].map(adminPage)
+const [Dashboard, Devices, DeviceDetail, Accounts, AccountDetail, Plans, Subscriptions, Invites, Servers, Calls, RegistrationSettings, PlatformSettings, AuditPage, RegionsPage] =
+  ['Dashboard', 'Devices', 'DeviceDetail', 'Accounts', 'AccountDetail', 'Plans', 'Subscriptions', 'Invites', 'Servers', 'Calls', 'RegistrationSettings', 'PlatformSettings', 'AuditPage', 'RegionsPage'].map(adminPage)
 const page = (C: ComponentType) => <Suspense fallback={<Skeleton className="h-64 w-full" />}><C /></Suspense>
 import './styles.css'
 
@@ -93,6 +93,7 @@ function ConsoleApp() {
     ] },
     { label: t('nav_g_infra'), items: [
       { to: '/admin/servers', label: t('servers'), icon: ServerIcon },
+      { to: '/admin/regions', label: t('regions'), icon: GlobeIcon },
       { to: '/admin/calls', label: t('calls'), icon: ActivityIcon },
     ] },
     { label: t('nav_g_settings'), items: [
@@ -140,6 +141,7 @@ const router = createBrowserRouter([
       { path: 'subscriptions', element: page(Subscriptions) },
       { path: 'invites', element: page(Invites) },
       { path: 'servers', element: page(Servers) },
+      { path: 'regions', element: page(RegionsPage) },
       { path: 'calls', element: page(Calls) },
       { path: 'registration', element: page(RegistrationSettings) },
       { path: 'platform', element: page(PlatformSettings) },

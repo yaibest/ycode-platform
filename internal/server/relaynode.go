@@ -54,7 +54,8 @@ type RelayNodeRec struct {
 	WS       string   `json:"ws,omitempty"`
 	Capacity int      `json:"capacity,omitempty"`
 	Version  string   `json:"version,omitempty"`
-	Tier     string   `json:"tier,omitempty"` // "" standard (nodes.go: a plan includes tiers)
+	Plans    []int    `json:"plans,omitempty"` // the plan levels whose calls may use it (none: every plan; nodes.go)
+	Tier     string   `json:"tier,omitempty"`  // (before 2026-12-14: a tier; migrated to Plans at start, then cleared)
 }
 
 // ---- tokens, keys, sealing ----
@@ -108,7 +109,7 @@ func unseal(key [32]byte, b []byte, v any) error {
 
 type nodeConn struct {
 	id, name, region string
-	tier             string // nodes.go
+	plans            []int // nodes.go: the plan levels that may use it (none: all)
 	key              [32]byte
 	udp              []string
 	ws               string
@@ -164,21 +165,21 @@ func (n *nodeConn) writer() {
 
 // pickNode: the relay node to put a new call on, nil for this server: the one with the most room, this server
 // counting as a node of localCap (0: always a node when there is one)
-func (r *Relay) pickNode(tiers []string) *nodeConn { return r.pick(&nodeSel{tiers: tiers}) }
+func (r *Relay) pickNode(level int) *nodeConn { return r.pick(&nodeSel{level: level}) }
 
 // pick: the account's choice when it can take the call (sel.missed when not), else the nearest by the callee's
 // measurement, else the one with the most room
 func (r *Relay) pick(sel *nodeSel) *nodeConn {
-	tiers := sel.tiers
+	level := sel.level
 	if sel.pref != "" {
 		r.mu.Lock()
 		n := r.nodes[sel.pref]
 		local := len(r.byHint)
 		r.mu.Unlock()
 		switch {
-		case sel.pref == "platform" && r.hasLocal() && r.localCap > 0 && local < r.localCap && tierIn(tierStandard, tiers):
+		case sel.pref == "platform" && r.hasLocal() && r.localCap > 0 && local < r.localCap:
 			return nil
-		case n != nil && n.alive() && tierIn(n.tier, tiers) && n.room():
+		case n != nil && n.alive() && planIn(n.plans, level) && n.room():
 			return n
 		}
 		sel.missed = true
@@ -194,7 +195,7 @@ func (r *Relay) pick(sel *nodeSel) *nodeConn {
 	r.mu.Lock()
 	var cands []*nodeConn
 	for _, n := range r.nodes {
-		if tierIn(n.tier, tiers) {
+		if planIn(n.plans, level) {
 			cands = append(cands, n)
 		}
 	}
@@ -202,7 +203,7 @@ func (r *Relay) pick(sel *nodeSel) *nodeConn {
 	r.mu.Unlock()
 	var best *nodeConn
 	bestLoad := 2.0
-	if r.localCap > 0 && tierIn(tierStandard, tiers) {
+	if r.localCap > 0 {
 		bestLoad = float64(local) / float64(r.localCap)
 	}
 	for _, n := range cands {
@@ -332,7 +333,7 @@ func (r *Relay) serveNode(rw http.ResponseWriter, req *http.Request) {
 		s.logf("relay node %q from %s: refused", h.ID, remoteIP(req))
 		return
 	}
-	n := &nodeConn{id: rec.ID, name: rec.Name, region: rec.Region, tier: rec.Tier, key: key, udp: limitStrs(h.UDP, 4), ws: clip(h.WS, 200),
+	n := &nodeConn{id: rec.ID, name: rec.Name, region: rec.Region, plans: append([]int(nil), rec.Plans...), key: key, udp: limitStrs(h.UDP, 4), ws: clip(h.WS, 200),
 		capacity: h.Capacity, version: clip(h.Version, 40), conn: ws, out: make(chan []byte, nodeSendQ), done: make(chan struct{}),
 		lastStats: time.Now(), since: time.Now()}
 	if n.capacity <= 0 {
@@ -464,15 +465,47 @@ func (w *web) adminNodes(q *req) {
 			n.mu.Unlock()
 		}
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].Created < rows[j].Created })
+	f := strings.ToLower(strings.TrimSpace(q.r.URL.Query().Get("q")))
+	if f != "" {
+		kept := rows[:0]
+		for _, x := range rows {
+			if strings.Contains(strings.ToLower(x.Name+" "+x.ID+" "+x.Region+" "+x.WS+" "+strings.Join(x.UDP, " ")), f) {
+				kept = append(kept, x)
+			}
+		}
+		rows = kept
+	}
+	key, desc := sortOf(q, "created", "created", "name", "region", "allocs", "bytes")
+	less := func(a, b nodeRow) bool {
+		switch key {
+		case "name":
+			return a.Name < b.Name
+		case "region":
+			return a.Region < b.Region
+		case "allocs":
+			return a.Allocs < b.Allocs
+		case "bytes":
+			return a.Bytes < b.Bytes
+		}
+		return a.Created < b.Created
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		if desc {
+			return less(rows[j], rows[i])
+		}
+		return less(rows[i], rows[j])
+	})
 	r.mu.Lock()
 	local := obj{"allocs": len(r.byHint), "udp": r.host.relayUDP(), "ws": r.host.relayWS(), "capacity": r.localCap}
 	r.mu.Unlock()
-	q.ok(obj{"nodes": rows, "local": local, "control": strings.TrimSuffix(strings.Replace(w.s.keys.URL, "/sig", "/node", 1), "/")})
+	q.ok(paged(q, rows, obj{"local": local, "control": strings.TrimSuffix(strings.Replace(w.s.keys.URL, "/sig", "/node", 1), "/")}))
 }
 
 func (w *web) adminNodeNew(q *req) {
-	var d struct{ Name, Region, Tier string }
+	var d struct {
+		Name, Region string
+		Plans        []int
+	}
 	if !q.body(&d) {
 		return
 	}
@@ -486,7 +519,8 @@ func (w *web) adminNodeNew(q *req) {
 	id := "rn" + hex.EncodeToString(idb[:])
 	token, hash, key := newNodeToken(id)
 	w.s.store.Do(func(st *State) bool {
-		st.RelayNodes[id] = &RelayNodeRec{ID: id, Name: d.Name, Region: d.Region, Tier: normTier(d.Tier), Hash: hash, Key: key, Created: nowS()}
+		st.RelayNodes[id] = &RelayNodeRec{ID: id, Name: d.Name, Region: ensureRegion(st, d.Region), Plans: cleanPlans(st, d.Plans), Hash: hash, Key: key, Created: nowS()}
+		d.Region = st.RelayNodes[id].Region
 		return true
 	})
 	w.did(q, "node_new", id)
@@ -921,7 +955,7 @@ func (r *Relay) nodeStats() obj {
 
 // nodeSel: what a call's relays are chosen by (plans.go relayTerms)
 type nodeSel struct {
-	tiers  []string
+	level  int            // the billed account's plan level: the nodes its plan may use
 	pref   string         // the account's choice ("" automatic)
 	rtt    map[string]int // the callee's measurement, ms by node id (nodes.go)
 	missed bool           // set: the choice could not take it (offline, full, not in the plan)
@@ -933,19 +967,19 @@ func (n *nodeConn) room() bool {
 	return n.allocs < n.capacity
 }
 
-// nearest: the lowest measured round trip among the nodes the tiers allow and that have room; ok false: none measured
+// nearest: the lowest measured round trip among the nodes the plan may use and that have room; ok false: none measured
 func (r *Relay) nearest(sel *nodeSel) (*nodeConn, bool, bool) {
 	r.mu.Lock()
 	var cands []*nodeConn
 	for _, n := range r.nodes {
-		if tierIn(n.tier, sel.tiers) {
+		if planIn(n.plans, sel.level) {
 			cands = append(cands, n)
 		}
 	}
 	local := len(r.byHint)
 	r.mu.Unlock()
 	best, bestRTT, isLocal := (*nodeConn)(nil), 1<<30, false
-	if ms, ok := sel.rtt["platform"]; ok && ms >= 0 && r.hasLocal() && r.localCap > 0 && local < r.localCap && tierIn(tierStandard, sel.tiers) {
+	if ms, ok := sel.rtt["platform"]; ok && ms >= 0 && r.hasLocal() && r.localCap > 0 && local < r.localCap {
 		bestRTT, isLocal = ms, true
 	}
 	for _, n := range cands {

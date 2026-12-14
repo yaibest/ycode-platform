@@ -37,6 +37,7 @@ type State struct {
 	Claims     map[string]*ClaimRec     `json:"claims,omitempty"`
 	Tokens     map[string]*TokenRec     `json:"tokens,omitempty"`
 	RelayNodes map[string]*RelayNodeRec `json:"relay_nodes,omitempty"` // by id
+	Regions    map[string]*RegionRec    `json:"regions,omitempty"`     // by code (regions.go)
 }
 
 // Settings are the platform's own, changed in the console.

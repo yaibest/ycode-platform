@@ -4,6 +4,7 @@ import { setApiLang } from './api'
 // The pages' text in English and Chinese. The API answers errors as keys (err_*), translated here too.
 const en = {
   // common
+  regions: 'Regions', regions_p: 'The regions relay servers are in. A region typed for a server that is not here is added by itself; name it in both languages here.', add_region: 'Add a region', edit_region: 'Edit the region', region_drawer_p: 'Its code stays; its names show in the console and to users in their language.', region_code_p: 'Lower case letters, digits and dashes (made from what is typed).', order: 'Order', order_p: 'Smaller first.', no_regions: 'No regions yet', no_regions_p: 'Add one here, or type one when adding a relay server.', delete_region_t: 'Delete the region?', delete_region_p: 'It goes from the library.', delete_region_used: 'Servers are in it ({nodes}): move them first.', region_ph: 'tokyo, ap-northeast…', region_p: 'Pick one, or type a new one: it is added to the regions.', node_plans: 'Plans', node_plans_p: 'The plans whose sessions may use this server. None ticked: every plan.', all_plans: 'Every plan', nodes_search: 'Name, id, region or address', actions: 'Actions', err_region_used: 'Relay servers are in that region.', 
   audit_search: 'Who, what, target or address', pages: 'Pages', total_rows: '{n} in all', page_no: 'Page', jump_to: 'Go', page_size: 'Rows a page', per_page: '{n} a page', retry: 'Retry', 
   copy: 'Copy', copied: 'Copied', save: 'Save', cancel: 'Cancel', confirm: 'Confirm', create: 'Create', edit: 'Edit', delete: 'Delete',
   more: 'More', prev: 'Previous', next: 'Next', yes: 'Yes', no: 'No', none: 'None', all: 'All', now: 'now', of: 'of', unlimited: 'Unlimited',
@@ -161,6 +162,7 @@ const en = {
 type Key = keyof typeof en
 
 const zh: Record<Key, string> = {
+  regions: '地区', regions_p: '中转服务器所在的地区。给服务器输入的地区不在这里时会自动加进来；在这里补上两种语言的名字。', add_region: '添加地区', edit_region: '编辑地区', region_drawer_p: '代码不变；名字按用户的语言显示在控制台和用户页。', region_code_p: '小写字母、数字和横线（由输入生成）。', order: '排序', order_p: '小的在前。', no_regions: '还没有地区', no_regions_p: '在这里添加，或在添加中转服务器时直接输入。', delete_region_t: '删除这个地区？', delete_region_p: '从地区库里去掉。', delete_region_used: '还有服务器在这个地区（{nodes}）：先改掉它们的地区。', region_ph: 'tokyo、东京、ap-northeast…', region_p: '从地区库里选，或输入新的：会自动加进地区库。', node_plans: '可用套餐', node_plans_p: '哪些套餐的会话可以用这台服务器。一个都不勾：所有套餐。', all_plans: '所有套餐', nodes_search: '名字、编号、地区或地址', actions: '操作', err_region_used: '还有中转服务器在这个地区。', 
   audit_search: '谁、做了什么、对象或地址', pages: '分页', total_rows: '共 {n} 条', page_no: '页码', jump_to: '跳转', page_size: '每页条数', per_page: '每页 {n} 条', retry: '重试', 
   copy: '复制', copied: '已复制', save: '保存', cancel: '取消', confirm: '确定', create: '创建', edit: '编辑', delete: '删除',
   more: '更多', prev: '上一页', next: '下一页', yes: '是', no: '否', none: '无', all: '全部', now: '现在', of: '共', unlimited: '不限',

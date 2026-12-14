@@ -12,15 +12,14 @@ import (
 )
 
 // Relay nodes by plan, and how far they are (ycode platform.md "中转节点：按套餐、探测、切换"):
-//   - a node has a tier ("" is "standard"); a plan names the tiers it includes (none: all). A call's relays go only to
-//     the tiers of the plan of the account it is billed to (the callee's owner). This server's own relay is "standard".
+//   - a node names the plan levels that may use it (none: every plan); a call's relays go only to the nodes of the plan
+//     of the account it is billed to (the callee's owner). This server's own relay is every plan's.
 //   - a host asks for the nodes (app request relay_nodes: its account's plan says which are in it) and probes them:
 //     a 16-byte UDP packet "YCPROBE1"+nonce to a node's relay port is answered with "YCPROBR" | load | nonce, never
 //     more bytes than it came with, at most probeRate a second from one address (the rest dropped).
 //   - the host reports what it measured (probe_report); the user page shows each computer's (GET /api/nodes).
 
 const (
-	tierStandard   = "standard"
 	probeLen       = 16
 	probeMagic     = "YCPROBE1"
 	probeReply     = "YCPROBR"
@@ -31,35 +30,26 @@ const (
 
 var probeRate = rate{40, 50 * time.Millisecond} // 40 at once, then 20 a second, from one address
 
-func tierOf(t string) string {
-	if t == "" {
-		return tierStandard
-	}
-	return t
-}
-
-func tierIn(tier string, tiers []string) bool {
-	if len(tiers) == 0 {
+// planIn: whether a node with these plan levels may take a call on this level (none: every plan)
+func planIn(plans []int, level int) bool {
+	if len(plans) == 0 {
 		return true
 	}
-	for _, t := range tiers {
-		if t == tierOf(tier) {
+	for _, l := range plans {
+		if l == level {
 			return true
 		}
 	}
 	return false
 }
 
-// planTiers: the tiers an account's relays may use (nil: all); "" account: the free plan's
-func planTiers(st *State, acct string) []string {
+// levelOf: an account's plan level ("" no account: the free one, 0)
+func levelOf(st *State, acct string) int {
 	if acct == "" {
-		if x := st.Plans["0"]; x != nil {
-			return x.Tiers
-		}
-		return nil
+		return 0
 	}
 	_, p := usageOf(st, acct, nowS())
-	return p.Tiers
+	return p.Level
 }
 
 // ---- the probe (on the platform's relay and on every relay node: both are a Relay) ----
@@ -122,18 +112,19 @@ func (r *Relay) probe(f *udpFrom, b []byte) bool {
 // ---- the list, for a host (relay_nodes) and for the user page ----
 
 type nodeView struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Region string `json:"region,omitempty"`
-	Tier   string `json:"tier"`
-	InPlan bool   `json:"in_plan"`
-	Online bool   `json:"online"`
-	Load   int    `json:"load"`            // percent of its capacity
-	Probe  string `json:"probe,omitempty"` // its UDP relay address (IP:port), the probe goes there
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Region   string `json:"region,omitempty"`
+	RegionEn string `json:"region_en,omitempty"` // the region's names (regions.go), for the page's language
+	RegionZh string `json:"region_zh,omitempty"`
+	InPlan   bool   `json:"in_plan"`
+	Online   bool   `json:"online"`
+	Load     int    `json:"load"`            // percent of its capacity
+	Probe    string `json:"probe,omitempty"` // its UDP relay address (IP:port), the probe goes there
 }
 
 // nodeList: every node not disabled (online ones first), this server's relay among them ("platform") when it relays
-func (s *Server) nodeList(tiers []string) []nodeView {
+func (s *Server) nodeList(level int) []nodeView {
 	r := s.relay
 	r.mu.Lock()
 	conns := map[string]*nodeConn{}
@@ -144,7 +135,7 @@ func (s *Server) nodeList(tiers []string) []nodeView {
 	r.mu.Unlock()
 	var out []nodeView
 	if r.hasLocal() && r.localCap > 0 {
-		v := nodeView{ID: "platform", Name: s.keys.Name, Tier: tierStandard, InPlan: tierIn(tierStandard, tiers), Online: true, Load: local * 100 / r.localCap}
+		v := nodeView{ID: "platform", Name: s.keys.Name, InPlan: true, Online: true, Load: local * 100 / r.localCap}
 		if u := s.relayUDP(); len(u) > 0 {
 			v.Probe = u[0]
 		}
@@ -155,7 +146,10 @@ func (s *Server) nodeList(tiers []string) []nodeView {
 			if x.Disabled {
 				continue
 			}
-			v := nodeView{ID: x.ID, Name: x.Name, Region: x.Region, Tier: tierOf(x.Tier), InPlan: tierIn(x.Tier, tiers)}
+			v := nodeView{ID: x.ID, Name: x.Name, Region: x.Region, InPlan: planIn(x.Plans, level)}
+			if rg := st.Regions[x.Region]; rg != nil {
+				v.RegionEn, v.RegionZh = rg.NameEn, rg.NameZh
+			}
 			if n := conns[x.ID]; n != nil && n.alive() {
 				n.mu.Lock()
 				v.Online, v.Load = true, n.allocs*100/max(n.capacity, 1)
@@ -178,18 +172,18 @@ func (s *Server) nodeList(tiers []string) []nodeView {
 }
 
 func (s *Server) onRelayNodes(c *Conn, m *Msg) {
-	var tiers []string
+	level := 0
 	var pv obj
 	s.store.Do(func(st *State) bool {
 		owner := ""
 		if r := st.Nodes[strconv.FormatUint(c.number, 10)]; r != nil {
 			owner = r.Owner
 		}
-		tiers = planTiers(st, owner)
+		level = levelOf(st, owner)
 		pv = s.prefView(st, owner)
 		return false
 	})
-	pv["nodes"] = s.nodeList(tiers)
+	pv["nodes"] = s.nodeList(level)
 	c.reply(m, pv)
 }
 
@@ -259,12 +253,12 @@ func (s *Server) onProbeReport(c *Conn, m *Msg) {
 
 // GET /api/nodes: the nodes the user's plan includes and the others, with what each of their computers measured
 func (w *web) userNodes(q *req) {
-	var tiers []string
+	level := 0
 	var nums []uint64
 	var pv obj
 	names := map[uint64]string{}
 	w.s.store.Do(func(st *State) bool {
-		tiers = planTiers(st, q.acct.ID)
+		level = levelOf(st, q.acct.ID)
 		pv = w.s.prefView(st, q.acct.ID)
 		for k, r := range st.Nodes {
 			if r.Owner == q.acct.ID {
@@ -283,18 +277,22 @@ func (w *web) userNodes(q *req) {
 			computers = append(computers, obj{"number": n, "name": names[n], "at": rep.At, "results": rep.Results})
 		}
 	}
-	pv["nodes"], pv["computers"], pv["tiers"] = w.s.nodeList(tiers), computers, tiers
+	pv["nodes"], pv["computers"] = w.s.nodeList(level), computers
 	q.ok(pv)
 }
 
-// POST /api/admin/nodes/{id}/edit {name, region, tier}
+// POST /api/admin/nodes/{id}/edit {name, region, plans}: a region not in the library goes into it (regions.go)
 func (w *web) adminNodeEdit(q *req) {
-	var d struct{ Name, Region, Tier string }
+	var d struct {
+		Name, Region string
+		Plans        []int
+	}
 	if !q.body(&d) {
 		return
 	}
 	id := q.r.PathValue("id")
 	ok := false
+	var plans []int
 	w.s.store.Do(func(st *State) bool {
 		x := st.RelayNodes[id]
 		if x == nil {
@@ -303,54 +301,36 @@ func (w *web) adminNodeEdit(q *req) {
 		if n := clip(strings.TrimSpace(d.Name), 60); n != "" {
 			x.Name = n
 		}
-		x.Region, x.Tier = clip(strings.TrimSpace(d.Region), 40), normTier(d.Tier)
-		ok = true
+		x.Region = ensureRegion(st, d.Region)
+		x.Plans = cleanPlans(st, d.Plans)
+		plans, ok = x.Plans, true
 		return true
 	})
-	if ok { // (a connected node's choice follows at once)
-		r := w.s.relay
-		r.mu.Lock()
-		if n := r.nodes[id]; n != nil {
-			n.tier = normTier(d.Tier)
-		}
-		r.mu.Unlock()
-	}
 	if !ok {
 		q.fail(http.StatusNotFound, "err_not_found")
 		return
 	}
+	r := w.s.relay // (a connected node's plans follow at once)
+	r.mu.Lock()
+	if n := r.nodes[id]; n != nil {
+		n.plans = append([]int(nil), plans...)
+	}
+	r.mu.Unlock()
 	w.did(q, "node_edit", id)
 	q.ok(obj{"ok": true})
 }
 
-// normTier: a tier as kept (lower case letters, digits and dashes, 20 at most; "standard" kept as "")
-func normTier(t string) string {
-	t = strings.ToLower(strings.TrimSpace(t))
-	t = strings.Map(func(r rune) rune {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' {
-			return r
-		}
-		return -1
-	}, t)
-	if len(t) > 20 {
-		t = t[:20]
-	}
-	if t == tierStandard {
-		return ""
-	}
-	return t
-}
-
-func normTiers(ts []string) []string {
-	var out []string
-	seen := map[string]bool{}
-	for _, t := range ts {
-		n := tierOf(normTier(t))
-		if !seen[n] && len(out) < 8 {
-			seen[n] = true
-			out = append(out, n)
+// cleanPlans: the levels that are plans, each once, in order (none: every plan)
+func cleanPlans(st *State, ls []int) []int {
+	seen := map[int]bool{}
+	var out []int
+	for _, l := range ls {
+		if !seen[l] && st.Plans[strconv.Itoa(l)] != nil && len(out) < 100 {
+			seen[l] = true
+			out = append(out, l)
 		}
 	}
+	sort.Ints(out)
 	return out
 }
 
@@ -398,20 +378,18 @@ func (s *Server) setRelayPref(acct, node, by string) error {
 			return false
 		}
 		if node != "" {
-			tier := tierStandard
 			if node != "platform" {
 				x := st.RelayNodes[node]
 				if x == nil || x.Disabled {
 					err = errPrefNode
 					return false
 				}
-				tier = tierOf(x.Tier)
+				if !planIn(x.Plans, levelOf(st, acct)) {
+					err = errPrefPlan
+					return false
+				}
 			} else if !(s.relay.hasLocal() && s.relay.localCap > 0) {
 				err = errPrefNode
-				return false
-			}
-			if !tierIn(tier, planTiers(st, acct)) {
-				err = errPrefPlan
 				return false
 			}
 		}

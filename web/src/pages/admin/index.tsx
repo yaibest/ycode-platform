@@ -3,8 +3,7 @@ import { useMutation, useQuery, useQueryClient, keepPreviousData } from '@tansta
 import { Link, useNavigate, useParams } from 'react-router'
 import {
   ActivityIcon, BanIcon, CircleDollarSignIcon, CrownIcon, GaugeIcon, HourglassIcon, MailIcon, MonitorIcon, MoreHorizontalIcon,
-  PlusIcon, SearchIcon, ServerIcon, Trash2Icon, UserCheckIcon, UsersIcon, WifiIcon,
-} from 'lucide-react'
+  PlusIcon, SearchIcon, ServerIcon, Trash2Icon, UserCheckIcon, UsersIcon, WifiIcon, GlobeIcon } from 'lucide-react'
 import {
   get, post, type AdminAccount, type AdminDevice, type Audit, type Call, type Device, type Invite, type Page, type Plan, type PlanData,
   type Price, type RelayNode, type Session, type Settings, type Stats, type SubRec, type Terminal, type UsagePeriod,
@@ -12,7 +11,7 @@ import {
 import { ago, bytes, date, day, duration, kbps } from '@/lib/format'
 import { useI18n } from '@/lib/i18n'
 import { Confirm, CopyField, EmptyState, ErrorAlert, OnlineBadge, PageHeader, RowsSkeleton, StatCard, UsageBar, useActionToast } from '@/components/common'
-import { DataTable, Pager, TimeText, Trunc, type Column } from '@/components/data'
+import { DataTable, FormDrawer, InfoDrawer, Pager, TimeText, Trunc, type Column } from '@/components/data'
 import { useListParams } from '@/lib/list'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -25,7 +24,6 @@ import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel, FieldSep
 import { Input } from '@/components/ui/input'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -446,7 +444,6 @@ function PlanDialog({ plan, onDone, trigger }: { plan?: Plan; onDone: () => void
               <Field><FieldLabel htmlFor="pl-kbps">{t('speed_kbps')}</FieldLabel><Input id="pl-kbps" type="number" min={0} value={p.relay_kbps} onChange={e => setP({ ...p, relay_kbps: Number(e.target.value) })} /><FieldDescription>{t('zero_unlimited')}</FieldDescription></Field>
               <Field><FieldLabel htmlFor="pl-hosts">{t('max_hosts')}</FieldLabel><Input id="pl-hosts" type="number" min={0} value={p.max_hosts} onChange={e => setP({ ...p, max_hosts: Number(e.target.value) })} /><FieldDescription>{t('zero_unlimited')}</FieldDescription></Field>
             </div>
-            <Field><FieldLabel htmlFor="pl-tiers">{t('tiers')}</FieldLabel><Input id="pl-tiers" value={(p.tiers ?? []).join(', ')} onChange={e => setP({ ...p, tiers: e.target.value.split(',').map(x => x.trim()).filter(Boolean) })} placeholder="standard, premium" /><FieldDescription>{t('tiers_p')}</FieldDescription></Field>
             {p.level > 0 && (
               <FieldSet>
                 <FieldLegend variant="label">{t('prices')}</FieldLegend>
@@ -499,7 +496,7 @@ export function Plans() {
               </CardHeader>
               <CardContent>
                 <Kv rows={[[t('monthly'), p.monthly_bytes ? bytes(p.monthly_bytes) : t('unlimited')], [t('speed'), p.relay_kbps ? kbps(p.relay_kbps) : t('unlimited')],
-                  [t('max_hosts'), p.max_hosts || t('unlimited')], [t('tiers'), (p.tiers ?? []).length ? (p.tiers ?? []).join(', ') : t('all_tiers')], [t('prices'), (p.prices ?? []).length ? (p.prices ?? []).map(x => `${x.months}${t('months_short')} ${new Intl.NumberFormat(lang === 'zh' ? 'zh-CN' : 'en-US', { style: 'currency', currency: x.currency }).format(x.amount / 100)}`).join(' · ') : t('free')]]} />
+                  [t('max_hosts'), p.max_hosts || t('unlimited')], [t('prices'), (p.prices ?? []).length ? (p.prices ?? []).map(x => `${x.months}${t('months_short')} ${new Intl.NumberFormat(lang === 'zh' ? 'zh-CN' : 'en-US', { style: 'currency', currency: x.currency }).format(x.amount / 100)}`).join(' · ') : t('free')]]} />
               </CardContent>
               <CardFooter className="mt-auto gap-2">
                 <PlanDialog plan={p} onDone={refresh} trigger={<Button variant="outline" size="sm">{t('edit')}</Button>} />
@@ -592,57 +589,118 @@ export function Invites() {
 
 // ---- servers ----
 
-export function Servers() {
+type NodeMade = { token: string; command: string; linux: string; docker: string }
+type RegionRow = { code: string; name_en?: string; name_zh?: string; sort?: number; nodes: string[] }
+
+const useRegions = () => useQuery({ queryKey: ['regions'], queryFn: () => get<{ rows: RegionRow[] }>('/admin/regions') })
+const usePlans = () => useQuery({ queryKey: ['admin-plans'], queryFn: () => get<{ plans: Plan[] }>('/admin/plans') })
+
+/** a region's name in the page's language (else the other one, else its code) */
+function regionName(r: { code?: string; name_en?: string; name_zh?: string } | undefined, code: string, lang: string) {
+  if (!r) return code
+  return (lang === 'zh' ? r.name_zh || r.name_en : r.name_en || r.name_zh) || r.code || code
+}
+
+/** the region: picked from the library or typed (a new one goes into it when saved: regions.go) */
+function RegionField({ value, onChange, id }: { value: string; onChange: (v: string) => void; id: string }) {
+  const { t, lang } = useI18n()
+  const regs = useRegions()
+  return (
+    <Field>
+      <FieldLabel htmlFor={id}>{t('region')}</FieldLabel>
+      <Input id={id} list={`${id}-list`} value={value} onChange={e => onChange(e.target.value)} maxLength={40} placeholder={t('region_ph')} autoComplete="off" />
+      <datalist id={`${id}-list`}>{regs.data?.rows.map(r => <option key={r.code} value={r.code}>{regionName(r, r.code, lang)}</option>)}</datalist>
+      <FieldDescription>{t('region_p')}</FieldDescription>
+    </Field>
+  )
+}
+
+/** the plans whose calls may use the node (none ticked: every plan) */
+function PlansField({ value, onChange }: { value: number[]; onChange: (v: number[]) => void }) {
   const { t } = useI18n()
+  const plans = usePlans()
+  return (
+    <FieldSet>
+      <FieldLegend variant="label">{t('node_plans')}</FieldLegend>
+      <FieldDescription>{t('node_plans_p')}</FieldDescription>
+      <FieldGroup data-slot="checkbox-group" className="gap-2">
+        {plans.data?.plans.map(p => (
+          <Field key={p.level} orientation="horizontal">
+            <Checkbox id={`np-${p.level}`} checked={value.includes(p.level)} onCheckedChange={v => onChange(v ? [...value, p.level].sort((a, b) => a - b) : value.filter(x => x !== p.level))} />
+            <FieldLabel htmlFor={`np-${p.level}`} className="font-normal">{p.name} <span className="text-muted-foreground">· {t('level')} {p.level}</span></FieldLabel>
+          </Field>
+        ))}
+      </FieldGroup>
+    </FieldSet>
+  )
+}
+
+/** add a relay server, or edit one (its name, region and plans) */
+function NodeDrawer({ node, trigger, onDone, onMade }: { node?: RelayNode; trigger: React.ReactNode; onDone: () => void; onMade?: (m: NodeMade) => void }) {
+  const { t } = useI18n()
+  const act = useActionToast()
+  const blank = { name: node?.name ?? '', region: node?.region ?? '', plans: (node?.plans ?? []) as number[] }
+  const [f, setF] = useState(blank)
+  const [open, setOpen] = useState(false)
+  const submit = async () => {
+    let res: NodeMade | null = null
+    const ok = await act(async () => { res = node ? await post(`/admin/nodes/${node.id}/edit`, f) as unknown as NodeMade : await post<NodeMade>('/admin/nodes', f) }, node ? t('ok_saved') : t('ok_created'))
+    if (ok) { onDone(); if (!node && res) onMade?.(res) }
+    return ok
+  }
+  return (
+    <FormDrawer trigger={trigger} open={open} onOpenChange={v => { setOpen(v); if (v) setF(blank) }}
+      title={node ? t('edit_node') : t('add_node')} description={node ? t('edit_node_p') : t('add_node_p')} submit={node ? t('save') : t('create')} onSubmit={submit}>
+      <FieldGroup>
+        <Field><FieldLabel htmlFor="nd-name">{t('name')}</FieldLabel><Input id="nd-name" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} required maxLength={60} placeholder="edge-tokyo-1" /></Field>
+        <RegionField id="nd-region" value={f.region} onChange={v => setF({ ...f, region: v })} />
+        <PlansField value={f.plans} onChange={v => setF({ ...f, plans: v })} />
+      </FieldGroup>
+    </FormDrawer>
+  )
+}
+
+/** a node's install lines (shown once: the token is kept hashed) */
+function NodeInstall({ made, onClose }: { made: NodeMade | null; onClose: () => void }) {
+  const { t } = useI18n()
+  return (
+    <InfoDrawer open={!!made} onOpenChange={v => { if (!v) onClose() }} title={t('node_made')} description={t('node_made_p')}>
+      {made && (
+        <div className="flex min-w-0 flex-col gap-4">
+          <Field><FieldLabel>{t('join_token')}</FieldLabel><CopyField value={made.token} /></Field>
+          <Tabs defaultValue="linux" className="min-w-0">
+            <TabsList><TabsTrigger value="linux">{t('install_linux')}</TabsTrigger><TabsTrigger value="docker">Docker</TabsTrigger><TabsTrigger value="manual">{t('install_manual')}</TabsTrigger></TabsList>
+            <TabsContent value="linux"><Field><CopyField value={made.linux} /><FieldDescription>{t('install_linux_p')}</FieldDescription></Field></TabsContent>
+            <TabsContent value="docker"><Field><CopyField value={made.docker} /><FieldDescription>{t('install_docker_p')}</FieldDescription></Field></TabsContent>
+            <TabsContent value="manual"><Field><CopyField value={made.command} /><FieldDescription>{t('run_on_node_p')}</FieldDescription></Field></TabsContent>
+          </Tabs>
+        </div>
+      )}
+    </InfoDrawer>
+  )
+}
+
+export function Servers() {
+  const { t, lang } = useI18n()
   const qc = useQueryClient()
   const act = useActionToast()
-  const [open, setOpen] = useState(false)
-  const [f, setF] = useState({ name: '', region: '', tier: '' })
-  type Made = { token: string; command: string; linux: string; docker: string }
-  const [made, setMade] = useState<Made | null>(null)
-  const r = useQuery({ queryKey: ['nodes'], queryFn: () => get<{ nodes: RelayNode[]; local: { allocs: number; udp: string[] | null; ws: string; capacity: number }; control: string }>('/admin/nodes'), refetchInterval: 10_000 })
-  const refresh = () => qc.invalidateQueries({ queryKey: ['nodes'] })
-  const add = async (e: FormEvent) => {
-    e.preventDefault()
-    let res: Made | null = null
-    if (await act(async () => { res = await post<Made>('/admin/nodes', f) }, t('ok_created'))) { setMade(res); refresh() }
+  const [made, setMade] = useState<NodeMade | null>(null)
+  const l = useList('/admin/nodes', 'nodes')
+  const r = useQuery({ queryKey: l.key, queryFn: () => get<Page<RelayNode> & { local: { allocs: number; udp: string[] | null; ws: string; capacity: number }; control: string }>(l.url), refetchInterval: 10_000, placeholderData: keepPreviousData })
+  const regs = useRegions()
+  const plans = usePlans()
+  const refresh = () => { qc.invalidateQueries({ queryKey: ['nodes'] }); qc.invalidateQueries({ queryKey: ['regions'] }) }
+  const regen = async (id: string) => {   /* the install command again: a new token, the lines again */
+    let res: NodeMade | null = null
+    if (await act(async () => { res = await post<NodeMade>(`/admin/nodes/${id}/token`) }, t('ok_done'))) { setMade(res); refresh() }
   }
-  const regen = async (id: string) => {   /* the install command again: a new token, the made dialog again */
-    let res: Made | null = null
-    if (await act(async () => { res = await post<Made>(`/admin/nodes/${id}/token`) }, t('ok_done'))) { setMade(res); setOpen(true); refresh() }
-  }
+  const planNames = (ls?: number[] | null) => !ls?.length ? t('all_plans') : ls.map(l => plans.data?.plans.find(p => p.level === l)?.name ?? `#${l}`).join(', ')
   return (
     <>
       <PageHeader eyebrow={t('nav_console')} title={t('servers')} description={t('servers_p')}>
-        <Dialog open={open} onOpenChange={v => { setOpen(v); if (!v) { setMade(null); setF({ name: '', region: '', tier: '' }) } }}>
-          <DialogTrigger asChild><Button><PlusIcon data-icon="inline-start" />{t('add_node')}</Button></DialogTrigger>
-          <DialogContent className="sm:max-w-lg">
-            {made ? (
-              <div className="flex min-w-0 flex-col gap-4">
-                <DialogHeader><DialogTitle>{t('node_made')}</DialogTitle><DialogDescription>{t('node_made_p')}</DialogDescription></DialogHeader>
-                <Field><FieldLabel>{t('join_token')}</FieldLabel><CopyField value={made.token} /></Field>
-                <Tabs defaultValue="linux" className="min-w-0">
-                  <TabsList><TabsTrigger value="linux">{t('install_linux')}</TabsTrigger><TabsTrigger value="docker">Docker</TabsTrigger><TabsTrigger value="manual">{t('install_manual')}</TabsTrigger></TabsList>
-                  <TabsContent value="linux"><Field><CopyField value={made.linux} /><FieldDescription>{t('install_linux_p')}</FieldDescription></Field></TabsContent>
-                  <TabsContent value="docker"><Field><CopyField value={made.docker} /><FieldDescription>{t('install_docker_p')}</FieldDescription></Field></TabsContent>
-                  <TabsContent value="manual"><Field><CopyField value={made.command} /><FieldDescription>{t('run_on_node_p')}</FieldDescription></Field></TabsContent>
-                </Tabs>
-              </div>
-            ) : (
-              <form onSubmit={add} className="flex flex-col gap-4">
-                <DialogHeader><DialogTitle>{t('add_node')}</DialogTitle><DialogDescription>{t('add_node_p')}</DialogDescription></DialogHeader>
-                <FieldGroup>
-                  <Field><FieldLabel htmlFor="nd-name">{t('name')}</FieldLabel><Input id="nd-name" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} required maxLength={60} placeholder="edge-tokyo-1" /></Field>
-                  <Field><FieldLabel htmlFor="nd-region">{t('region')}</FieldLabel><Input id="nd-region" value={f.region} onChange={e => setF({ ...f, region: e.target.value })} maxLength={40} placeholder="ap-northeast" /></Field>
-                  <Field><FieldLabel htmlFor="nd-tier">{t('tier')}</FieldLabel><Input id="nd-tier" value={f.tier} onChange={e => setF({ ...f, tier: e.target.value })} maxLength={20} placeholder="standard" /><FieldDescription>{t('tier_p')}</FieldDescription></Field>
-                </FieldGroup>
-                <DialogFooter><Button type="submit">{t('create')}</Button></DialogFooter>
-              </form>
-            )}
-          </DialogContent>
-        </Dialog>
+        <NodeDrawer trigger={<Button><PlusIcon data-icon="inline-start" />{t('add_node')}</Button>} onDone={refresh} onMade={setMade} />
       </PageHeader>
-      <ErrorAlert error={r.error} />
+      <NodeInstall made={made} onClose={() => setMade(null)} />
       {r.data && (
         <Card>
           <CardHeader><CardTitle>{t('this_server')}</CardTitle><CardDescription>{t('this_server_p')}</CardDescription><CardAction><OnlineBadge online /></CardAction></CardHeader>
@@ -650,37 +708,110 @@ export function Servers() {
             [t('ws_relay'), <span className="font-mono text-xs">{r.data.local.ws}</span>], [t('capacity'), r.data.local.capacity || t('nodes_only')], [t('node_endpoint'), <span className="font-mono text-xs">{r.data.control}</span>]]} /></CardContent>
         </Card>
       )}
-      {r.isPending ? <Skeleton className="h-40" /> : !r.data?.nodes.length ? (
-        <EmptyState icon={ServerIcon} title={t('no_nodes')} description={t('no_nodes_p')} />
-      ) : (
-        <div className="grid gap-4 md:grid-cols-2">
-          {r.data.nodes.map(n => (
-            <Card key={n.id}>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2"><ServerIcon className="size-4" />{n.name}</CardTitle>
-                <CardDescription className="flex flex-wrap items-center gap-1.5 font-mono text-xs">{n.id}{n.region ? ` · ${n.region}` : ''}<Badge variant="outline">{n.tier || 'standard'}</Badge></CardDescription>
-                <CardAction className="flex items-center gap-1.5">{n.disabled && <Badge variant="destructive">{t('disabled')}</Badge>}<OnlineBadge online={n.online} /></CardAction>
-              </CardHeader>
-              <CardContent className="flex flex-col gap-4">
-                {n.online && n.capacity ? <Progress value={Math.min(100, (n.allocs / n.capacity) * 100)} aria-label={t('sessions')} /> : null}
-                <Kv rows={[[t('sessions'), n.online ? `${n.allocs}${n.capacity ? ` / ${n.capacity}` : ''}` : '—'], [t('relayed'), bytes(n.bytes)],
-                  [t('udp_relay'), <span className="font-mono text-xs">{n.udp?.join(', ') || '—'}</span>], [t('ws_relay'), <span className="font-mono text-xs break-all">{n.ws || '—'}</span>],
-                  [t('last_seen'), n.online ? t('now') : ago(n.last_seen, t)]]} />
-              </CardContent>
-              <CardFooter className="mt-auto gap-2">
-                {n.disabled ? <Button variant="outline" size="sm" onClick={async () => { await act(() => post(`/admin/nodes/${n.id}/enable`)); refresh() }}>{t('enable')}</Button>
-                  : <Button variant="outline" size="sm" onClick={async () => { await act(() => post(`/admin/nodes/${n.id}/disable`)); refresh() }}>{t('disable')}</Button>}
-                <NodeEdit node={n} onDone={refresh} />
-                <Confirm title={t('regen_node_t')} description={n.online ? t('regen_node_online_p') : t('regen_node_p')} action={t('regen_node')} onConfirm={() => regen(n.id)}
-                  trigger={<Button variant="outline" size="sm">{t('regen_node')}</Button>} />
-                <Confirm title={t('delete_node_t')} description={t('delete_node_p')} action={t('delete')} onConfirm={async () => { await act(() => post(`/admin/nodes/${n.id}/delete`)); refresh() }}
-                  trigger={<Button variant="ghost" size="sm">{t('delete')}</Button>} />
-              </CardFooter>
-            </Card>
-          ))}
-        </div>
-      )}
+      <Search value={l.q} onSearch={l.setQ} placeholder={t('nodes_search')} />
+      <Card>
+        <CardContent>
+          <DataTable l={l} rows={r.data?.rows} loading={r.isFetching && !r.data} error={r.error} retry={() => r.refetch()} rowKey={n => n.id}
+            empty={{ icon: ServerIcon, title: t('no_nodes'), description: t('no_nodes_p') }}
+            columns={[
+              { key: 'name', header: t('name'), sortable: true, cell: n => <div className="flex min-w-0 flex-col"><span className="font-medium">{n.name}</span><Trunc mono text={n.id} className="text-muted-foreground" /></div> },
+              { key: 'region', header: t('region'), sortable: true, cell: n => n.region ? regionName(regs.data?.rows.find(x => x.code === n.region), n.region, lang) : '—' },
+              { key: 'plans', header: t('node_plans'), cell: n => <Trunc text={planNames(n.plans)} /> },
+              { key: 'status', header: t('status'), cell: n => <div className="flex items-center gap-1.5"><OnlineBadge online={n.online} />{n.disabled && <Badge variant="destructive">{t('disabled')}</Badge>}</div> },
+              { key: 'allocs', header: t('sessions'), sortable: true, align: 'right', cell: n => n.online ? `${n.allocs}${n.capacity ? ` / ${n.capacity}` : ''}` : '—' },
+              { key: 'bytes', header: t('relayed'), sortable: true, align: 'right', mono: true, cell: n => bytes(n.bytes) },
+              { key: 'addr', header: t('udp_relay'), cell: n => <Trunc mono text={n.udp?.join(', ')} /> },
+              { key: 'seen', header: t('last_seen'), cell: n => n.online ? t('now') : <TimeText at={n.last_seen} /> },
+              { key: 'menu', header: <span className="sr-only">{t('actions')}</span>, className: 'w-10', cell: n => (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={t('actions')}><MoreHorizontalIcon /></Button></DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuGroup>
+                      <NodeDrawer node={n} onDone={refresh} trigger={<DropdownMenuItem onSelect={e => e.preventDefault()}>{t('edit')}</DropdownMenuItem>} />
+                      <Confirm title={t('regen_node_t')} description={n.online ? t('regen_node_online_p') : t('regen_node_p')} action={t('regen_node')} onConfirm={() => regen(n.id)}
+                        trigger={<DropdownMenuItem onSelect={e => e.preventDefault()}>{t('regen_node')}</DropdownMenuItem>} />
+                      {n.disabled ? <DropdownMenuItem onSelect={async () => { await act(() => post(`/admin/nodes/${n.id}/enable`)); refresh() }}>{t('enable')}</DropdownMenuItem>
+                        : <DropdownMenuItem onSelect={async () => { await act(() => post(`/admin/nodes/${n.id}/disable`)); refresh() }}>{t('disable')}</DropdownMenuItem>}
+                    </DropdownMenuGroup>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuGroup>
+                      <Confirm title={t('delete_node_t')} description={t('delete_node_p')} action={t('delete')} onConfirm={async () => { await act(() => post(`/admin/nodes/${n.id}/delete`)); refresh() }}
+                        trigger={<DropdownMenuItem variant="destructive" onSelect={e => e.preventDefault()}>{t('delete')}</DropdownMenuItem>} />
+                    </DropdownMenuGroup>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) },
+            ]} />
+          {r.data && r.data.total > 0 && <Pager l={l} total={r.data.total} pages={r.data.pages} />}
+        </CardContent>
+      </Card>
     </>
+  )
+}
+
+/** the region library: a small list (500 at most), each with its names in both languages, its order and its nodes */
+export function RegionsPage() {
+  const { t, lang } = useI18n()
+  const qc = useQueryClient()
+  const act = useActionToast()
+  const r = useRegions()
+  const refresh = () => qc.invalidateQueries({ queryKey: ['regions'] })
+  return (
+    <>
+      <PageHeader eyebrow={t('nav_console')} title={t('regions')} description={t('regions_p')}>
+        <RegionDrawer trigger={<Button><PlusIcon data-icon="inline-start" />{t('add_region')}</Button>} onDone={refresh} />
+      </PageHeader>
+      <Card>
+        <CardContent>
+          <DataTable rows={r.data?.rows} loading={r.isPending} error={r.error} retry={() => r.refetch()} rowKey={x => x.code}
+            empty={{ icon: GlobeIcon, title: t('no_regions'), description: t('no_regions_p') }}
+            columns={[
+              { key: 'name', header: t('name'), cell: x => <span className="font-medium">{regionName(x, x.code, lang)}</span> },
+              { key: 'code', header: t('code'), mono: true, cell: x => x.code },
+              { key: 'en', header: 'English', cell: x => x.name_en || <span className="text-muted-foreground">—</span> },
+              { key: 'zh', header: '中文', cell: x => x.name_zh || <span className="text-muted-foreground">—</span> },
+              { key: 'sort', header: t('order'), align: 'right', mono: true, cell: x => x.sort ?? 0 },
+              { key: 'nodes', header: t('servers'), cell: x => x.nodes.length ? <Trunc text={x.nodes.join(', ')} /> : <span className="text-muted-foreground">—</span> },
+              { key: 'menu', header: <span className="sr-only">{t('actions')}</span>, className: 'w-10', cell: x => (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={t('actions')}><MoreHorizontalIcon /></Button></DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuGroup>
+                      <RegionDrawer region={x} onDone={refresh} trigger={<DropdownMenuItem onSelect={e => e.preventDefault()}>{t('edit')}</DropdownMenuItem>} />
+                    </DropdownMenuGroup>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuGroup>
+                      <Confirm title={t('delete_region_t')} description={x.nodes.length ? t('delete_region_used', { nodes: x.nodes.join(', ') }) : t('delete_region_p')} action={t('delete')}
+                        onConfirm={async () => { await act(() => post(`/admin/regions/${encodeURIComponent(x.code)}/delete`)); refresh() }}
+                        trigger={<DropdownMenuItem variant="destructive" disabled={x.nodes.length > 0} onSelect={e => e.preventDefault()}>{t('delete')}</DropdownMenuItem>} />
+                    </DropdownMenuGroup>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) },
+            ]} />
+        </CardContent>
+      </Card>
+    </>
+  )
+}
+
+function RegionDrawer({ region, trigger, onDone }: { region?: RegionRow; trigger: React.ReactNode; onDone: () => void }) {
+  const { t } = useI18n()
+  const act = useActionToast()
+  const blank = { code: region?.code ?? '', name_en: region?.name_en ?? '', name_zh: region?.name_zh ?? '', sort: region?.sort ?? 0 }
+  const [f, setF] = useState(blank)
+  const [open, setOpen] = useState(false)
+  return (
+    <FormDrawer trigger={trigger} open={open} onOpenChange={v => { setOpen(v); if (v) setF(blank) }}
+      title={region ? t('edit_region') : t('add_region')} description={t('region_drawer_p')} submit={region ? t('save') : t('create')}
+      onSubmit={async () => { const ok = await act(() => post('/admin/regions', f), t('ok_saved')); if (ok) onDone(); return ok }}>
+      <FieldGroup>
+        <Field><FieldLabel htmlFor="rg-code">{t('code')}</FieldLabel><Input id="rg-code" value={f.code} onChange={e => setF({ ...f, code: e.target.value })} disabled={!!region} maxLength={40} placeholder="ap-northeast-1" className="font-mono" /><FieldDescription>{t('region_code_p')}</FieldDescription></Field>
+        <Field><FieldLabel htmlFor="rg-en">English</FieldLabel><Input id="rg-en" value={f.name_en} onChange={e => setF({ ...f, name_en: e.target.value })} maxLength={40} placeholder="Tokyo" /></Field>
+        <Field><FieldLabel htmlFor="rg-zh">中文</FieldLabel><Input id="rg-zh" value={f.name_zh} onChange={e => setF({ ...f, name_zh: e.target.value })} maxLength={40} placeholder="东京" /></Field>
+        <Field><FieldLabel htmlFor="rg-sort">{t('order')}</FieldLabel><Input id="rg-sort" type="number" value={f.sort} onChange={e => setF({ ...f, sort: Number(e.target.value) })} /><FieldDescription>{t('order_p')}</FieldDescription></Field>
+      </FieldGroup>
+    </FormDrawer>
   )
 }
 
@@ -875,29 +1006,3 @@ export function PlatformSettings() {
   )
 }
 
-function NodeEdit({ node, onDone }: { node: RelayNode; onDone: () => void }) {
-  const { t } = useI18n()
-  const act = useActionToast()
-  const [open, setOpen] = useState(false)
-  const [f, setF] = useState({ name: node.name, region: node.region ?? '', tier: node.tier ?? '' })
-  const save = async (e: FormEvent) => {
-    e.preventDefault()
-    if (await act(() => post(`/admin/nodes/${node.id}/edit`, f), t('ok_saved'))) { setOpen(false); onDone() }
-  }
-  return (
-    <Dialog open={open} onOpenChange={v => { setOpen(v); if (v) setF({ name: node.name, region: node.region ?? '', tier: node.tier ?? '' }) }}>
-      <DialogTrigger asChild><Button variant="outline" size="sm">{t('edit')}</Button></DialogTrigger>
-      <DialogContent className="sm:max-w-md">
-        <form onSubmit={save} className="flex flex-col gap-4">
-          <DialogHeader><DialogTitle>{t('edit_node')}</DialogTitle><DialogDescription>{t('edit_node_p')}</DialogDescription></DialogHeader>
-          <FieldGroup>
-            <Field><FieldLabel htmlFor="ne-name">{t('name')}</FieldLabel><Input id="ne-name" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} maxLength={60} required /></Field>
-            <Field><FieldLabel htmlFor="ne-region">{t('region')}</FieldLabel><Input id="ne-region" value={f.region} onChange={e => setF({ ...f, region: e.target.value })} maxLength={40} /></Field>
-            <Field><FieldLabel htmlFor="ne-tier">{t('tier')}</FieldLabel><Input id="ne-tier" value={f.tier} onChange={e => setF({ ...f, tier: e.target.value })} maxLength={20} placeholder="standard" /><FieldDescription>{t('tier_p')}</FieldDescription></Field>
-          </FieldGroup>
-          <DialogFooter><Button type="submit">{t('save')}</Button></DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  )
-}

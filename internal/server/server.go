@@ -97,6 +97,7 @@ func New(cfg Config) (*Server, error) {
 			return nil, err
 		}
 	}
+	st.Do(migrateNodes) // (tiers to plans, free-typed regions into the library: once)
 	s.relay = newRelay(s)
 	return s, nil
 }

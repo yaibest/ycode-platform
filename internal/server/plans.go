@@ -42,7 +42,7 @@ type PlanRec struct {
 	Prices       []Price  `json:"prices,omitempty"`
 	Public       bool     `json:"public"` // listed for users
 	Off          bool     `json:"off,omitempty"`
-	Tiers        []string `json:"tiers,omitempty"` // the relay node tiers it includes (none: all; nodes.go)
+	Tiers        []string `json:"tiers,omitempty"` // (before 2026-12-14: relay node tiers; migrated to the nodes' Plans at start, then cleared)
 }
 
 // SubRec: one change of an account's subscription
@@ -197,9 +197,9 @@ type relayTerms struct {
 	billTo    string // the callee's owner ("" none: not billed)
 	kbps      int    // 0: unlimited
 	freeUntil time.Time
-	reason    string   // quota, owner (relays need an owner)
-	tiers     []string // the relay node tiers (nil: all)
-	pref      string   // the billed account's relay node choice ("" automatic)
+	reason    string // quota, owner (relays need an owner)
+	level     int    // the billed account's plan level (the relay nodes its plan may use: nodes.go)
+	pref      string // the billed account's relay node choice ("" automatic)
 }
 
 // relayPolicy: whether a call to this callee gets relays, and on what terms
@@ -214,13 +214,13 @@ func (s *Server) relayPolicy(callee uint64) relayTerms {
 			} else {
 				t.kbps = freePlan().RelayKbps // (no account to bill: the free level's rate)
 				if x := st.Plans["0"]; x != nil {
-					t.kbps, t.tiers = x.RelayKbps, x.Tiers
+					t.kbps = x.RelayKbps
 				}
 			}
 			return false
 		}
 		u, p := usageOf(st, r.Owner, now)
-		t.billTo, t.kbps, t.tiers, t.pref = r.Owner, p.RelayKbps, p.Tiers, st.Accounts[r.Owner].RelayPref
+		t.billTo, t.kbps, t.level, t.pref = r.Owner, p.RelayKbps, p.Level, st.Accounts[r.Owner].RelayPref
 		if exhausted(u, p) {
 			t.allow, t.reason = false, "quota"
 		}

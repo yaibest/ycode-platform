@@ -170,14 +170,19 @@ every change carries a CSRF value and a same-site Origin; the console wants a
 login from the last 12 hours; logins are rate limited; every console change
 goes to `audit.jsonl`.
 
-**Relay nodes by plan**: a node has a tier (default `standard`) and a plan names
-the tiers it includes (none: all); a call's relays go only to the tiers of the
-plan of the account it is billed to. Every relay (this server's and the nodes')
-answers a UDP probe on its relay port (16 bytes `YCPROBE1`+nonce, answered with
-`YCPROBR`|load|nonce, never bigger, 20 a second per address); a host gets the list
-by the app request `relay_nodes`, probes them and reports with `probe_report`;
-`GET /api/nodes` and the users' "Relay nodes" page show the nodes and what each
-of their computers measured.
+**Relay nodes by plan, regions**: a node names the plans whose calls may use it
+(none: every plan; this server's own relay is every plan's); a call's relays go
+only to the nodes of the plan of the account it is billed to. A node's region is
+picked from the region library (the console's Regions: a code, English and
+Chinese names, an order) or typed: a typed one not there is added (case and spaces
+aside); a region a node is in cannot be deleted. (Before 2026-12-14 nodes had
+tiers and plans named tiers: they migrate to plans once at start.) Every relay
+(this server's and the nodes') answers a UDP probe on its relay port (16 bytes
+`YCPROBE1`+nonce, answered with `YCPROBR`|load|nonce, never bigger, 20 a second
+per address); a host gets the list by the app request `relay_nodes`, probes them
+and reports with `probe_report`; `GET /api/nodes` and the users' "Relay nodes"
+page show the nodes (the region in the page's language) and what each of their
+computers measured.
 
 **The relay node choice**: an account chooses one (`relay_pref`), only from a
 computer of the account (its app request `relay_pref_set`, over its authenticated

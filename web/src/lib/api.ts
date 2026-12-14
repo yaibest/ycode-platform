@@ -69,7 +69,7 @@ export type Session = { id: string; current: boolean; created: number; last: num
 export type PlanData = { level: number; name: string; quota: number; used: number; period_start: number; period_end: number; relay_kbps: number; max_hosts: number; expires: number }
 export type AccountData = { devices: Device[]; terminals: Terminal[]; sessions: Session[]; plan: PlanData }
 export type Price = { months: number; currency: string; amount: number }
-export type Plan = { level: number; name: string; desc?: string; monthly_bytes: number; relay_kbps: number; max_hosts: number; prices?: Price[] | null; public: boolean; off?: boolean; accounts?: number; tiers?: string[] | null }
+export type Plan = { level: number; name: string; desc?: string; monthly_bytes: number; relay_kbps: number; max_hosts: number; prices?: Price[] | null; public: boolean; off?: boolean; accounts?: number }
 export type UsagePeriod = { start: number; end: number; level: number; used: number }
 export type SubRec = { at: number; account: string; level: number; start: number; until: number; source: string; order?: string; by?: string; note?: string; login?: string; by_login?: string }
 export type AccountPlan = { plan: PlanData; plans: Plan[]; history: UsagePeriod[]; subs: SubRec[]; contact: string; pay: boolean; hosts: number }
@@ -80,13 +80,13 @@ export type AdminAccount = { id: string; login: string; name: string; email: str
 export type Invite = { id: string; created: number; expires: number; left: number; used: number; by: string; note: string; expired: boolean }
 export type Page<T> = { rows: T[]; page: number; size: number; total: number; pages: number; more: boolean; pending?: number }
 export type Audit = { at: number; who: string; who_login: string; what: string; target: string; ip: string }
-export type RelayNode = { id: string; name: string; region?: string; tier?: string; created: number; disabled?: boolean; last_seen?: number; udp?: string[]; ws?: string; capacity?: number; version?: string; online: boolean; allocs: number; bytes: number; since?: number }
+export type RelayNode = { id: string; name: string; region?: string; plans?: number[] | null; created: number; disabled?: boolean; last_seen?: number; udp?: string[]; ws?: string; capacity?: number; version?: string; online: boolean; allocs: number; bytes: number; since?: number }
 export type Settings = {
   signup: string; link: string; name: string; url: string; relay_ws: string; relay_udp: string[] | null; serial: number; server_key: string
   share_needs_owner: boolean; relay_needs_owner: boolean
   email_verify: boolean; approval: boolean; domains: string[] | null; default_level: number; captcha: boolean; contact: string
   smtp: { host: string; port: number; user: string; from: string; tls: string; has_pass: boolean; ready: boolean }
 }
-export type NodeView = { id: string; name: string; region?: string; tier: string; in_plan: boolean; online: boolean; load: number; probe?: string }
+export type NodeView = { id: string; name: string; region?: string; region_en?: string; region_zh?: string; in_plan: boolean; online: boolean; load: number; probe?: string }
 export type ProbeResult = { id: string; rtt_ms: number; loss: number }
-export type NodesData = { pref: string; pref_name?: string; pref_prev?: string; pref_by?: string; pref_at?: number; pref_state?: string; nodes: NodeView[]; computers: { number: number; name: string; at: number; results: ProbeResult[] }[] | null; tiers: string[] | null }
+export type NodesData = { pref: string; pref_name?: string; pref_prev?: string; pref_by?: string; pref_at?: number; pref_state?: string; nodes: NodeView[]; computers: { number: number; name: string; at: number; results: ProbeResult[] }[] | null}

@@ -393,7 +393,7 @@ func TestRelayNode(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	_, nodes := a.do("GET", "/api/admin/nodes", nil, nil)
-	row := nodes["nodes"].([]any)[0].(map[string]any)
+	row := nodes["rows"].([]any)[0].(map[string]any)
 	if row["online"] != true || row["allocs"].(float64) != 2 || row["key"] != nil && row["key"] != "" {
 		t.Fatalf("console row: %v", row)
 	}
@@ -485,22 +485,29 @@ func TestLink(t *testing.T) {
 	}
 }
 
-// TestNodes: a plan's tiers keep a call's relays to those nodes; the UDP probe is answered (no bigger than it came,
+// TestNodes: a node's plans keep other plans' calls off it; the UDP probe is answered (no bigger than it came,
 // the load in it); a host gets the node list for its account's plan and reports what it measured, which the user
 // page shows with the nodes
 func TestNodes(t *testing.T) {
-	if tierOf("") != "standard" || !tierIn("", nil) || tierIn("edge", []string{"standard"}) || !tierIn("edge", []string{"edge"}) {
-		t.Fatal("tiers")
+	if !planIn(nil, 3) || planIn([]int{1, 2}, 0) || !planIn([]int{1, 2}, 2) {
+		t.Fatal("planIn")
 	}
-	if g := normTiers([]string{" Edge ", "edge", "STANDARD", "x/y"}); strings.Join(g, ",") != "edge,standard,xy" {
-		t.Fatalf("normTiers %v", g)
+	for in, want := range map[string]string{" Tokyo ": "tokyo", "AP North_East": "ap-north-east", "东京 1": "东京-1", "x/y!!": "xy", "  ": ""} {
+		if g := regionCode(in); g != want {
+			t.Fatalf("regionCode(%q) = %q", in, g)
+		}
 	}
 	p := newPlat(t, func(c *Config) { c.LocalRelayCap = 10 })
 	AddAccount(p.dir, "admin", "", "adminpass1", true)
 	uid, _ := AddAccount(p.dir, "owner", "", "password1", false)
 	a := p.web()
 	a.login("admin", "adminpass1")
-	_, out := a.do("POST", "/api/admin/nodes", obj{"name": "edge-1", "region": "lab", "tier": "Edge"}, nil)
+	p.s.store.Do(func(st *State) bool {
+		st.Plans["0"] = &PlanRec{Level: 0, Name: "Free"}
+		st.Plans["1"] = &PlanRec{Level: 1, Name: "Pro"}
+		return true
+	})
+	_, out := a.do("POST", "/api/admin/nodes", obj{"name": "edge-1", "region": "Lab", "plans": []int{1, 7}}, nil)
 	tok, nid := out["token"].(string), out["id"].(string)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -509,12 +516,14 @@ func TestNodes(t *testing.T) {
 	for deadline := time.Now().Add(5 * time.Second); p.s.relay.nodesOnline() == 0 && time.Now().Before(deadline); {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if p.s.relay.pickNode([]string{"standard"}) != nil {
+	p.s.relay.localCap = 0 // (this server full: only the nodes)
+	if n := p.s.relay.pickNode(0); n != nil && n.id == nid {
 		t.Fatal("a standard plan's call on an edge node")
 	}
-	if n := p.s.relay.pickNode([]string{"edge"}); n == nil || n.id != nid {
+	if n := p.s.relay.pickNode(1); n == nil || n.id != nid {
 		t.Fatal("an edge plan's call not on the edge node")
 	}
+	p.s.relay.localCap = 10
 	// the probe, on this server's UDP relay
 	uc, err := net.DialUDP("udp", nil, p.s.relay.socks[0].local)
 	if err != nil {
@@ -535,7 +544,8 @@ func TestNodes(t *testing.T) {
 	}
 	// a host of the owner's: the list, a report, the user page
 	p.s.store.Do(func(st *State) bool {
-		st.Plans["0"] = &PlanRec{Level: 0, Name: "Free", Tiers: []string{"standard"}}
+		st.Plans["0"] = &PlanRec{Level: 0, Name: "Free"}
+		st.Plans["1"] = &PlanRec{Level: 1, Name: "Gold"}
 		return true
 	})
 	id := npf.NewIdentity()
@@ -554,7 +564,7 @@ func TestNodes(t *testing.T) {
 	for _, v := range lst.Nodes {
 		found[v.ID] = v
 	}
-	if pv, ev := found["platform"], found[nid]; !pv.InPlan || pv.Probe == "" || ev.InPlan || !ev.Online || ev.Tier != "edge" || ev.Probe == "" {
+	if pv, ev := found["platform"], found[nid]; !pv.InPlan || pv.Probe == "" || ev.InPlan || !ev.Online || ev.Region != "lab" || ev.RegionEn != "Lab" || ev.Probe == "" {
 		t.Fatalf("relay_nodes %+v", lst.Nodes)
 	}
 	if r := c.reply(c.reqApp("probe_report", obj{"results": []obj{{"id": "platform", "rtt_ms": 12, "loss": 0}, {"id": nid, "rtt_ms": 99999, "loss": 300}}}, true), nil); r.Status != "ok" {
@@ -568,13 +578,13 @@ func TestNodes(t *testing.T) {
 		t.Fatalf("/api/nodes: %d %v", st, out)
 	}
 	_ = uid
-	// the console moves the node to the standard tier: a free plan's calls may use it now
-	if st, _ := a.do("POST", "/api/admin/nodes/"+nid+"/edit", obj{"name": "edge-1", "region": "lab", "tier": "standard"}, nil); st != 200 {
+	// the console opens the node to every plan: a free plan's calls may use it now
+	if st, _ := a.do("POST", "/api/admin/nodes/"+nid+"/edit", obj{"name": "edge-1", "region": "LAB", "plans": []int{}}, nil); st != 200 {
 		t.Fatalf("edit %d", st)
 	}
-	p.s.relay.localCap = 0 // (this server full: the nodes the tiers allow)
-	if n := p.s.relay.pickNode([]string{"standard"}); n == nil {
-		t.Fatal("the node not chosen after its tier changed")
+	p.s.relay.localCap = 0
+	if n := p.s.relay.pickNode(0); n == nil {
+		t.Fatal("the node not chosen after its plans changed")
 	}
 }
 
@@ -591,8 +601,13 @@ func TestRelayPref(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stops := []context.CancelFunc{}
-	for i, tier := range []string{"standard", "standard", "gold"} {
-		_, out := a.do("POST", "/api/admin/nodes", obj{"name": fmt.Sprintf("n%d", i), "tier": tier}, nil)
+	p.s.store.Do(func(st *State) bool {
+		st.Plans["0"] = &PlanRec{Level: 0, Name: "Free"}
+		st.Plans["1"] = &PlanRec{Level: 1, Name: "Gold"}
+		return true
+	})
+	for i, plans := range [][]int{nil, nil, {1}} {
+		_, out := a.do("POST", "/api/admin/nodes", obj{"name": fmt.Sprintf("n%d", i), "plans": plans}, nil)
 		ids = append(ids, out["id"].(string))
 		nctx, stop := context.WithCancel(ctx)
 		stops = append(stops, stop)
@@ -603,7 +618,8 @@ func TestRelayPref(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	p.s.store.Do(func(st *State) bool {
-		st.Plans["0"] = &PlanRec{Level: 0, Name: "Free", Tiers: []string{"standard"}}
+		st.Plans["0"] = &PlanRec{Level: 0, Name: "Free"}
+		st.Plans["1"] = &PlanRec{Level: 1, Name: "Gold"}
 		return true
 	})
 	u := p.web()
@@ -625,12 +641,12 @@ func TestRelayPref(t *testing.T) {
 	if r := set(ids[1]); r.Status != "ok" {
 		t.Fatalf("choose: %+v", r)
 	}
-	sel := &nodeSel{tiers: []string{"standard"}, pref: ids[1]}
+	sel := &nodeSel{level: 0, pref: ids[1]}
 	if n := p.s.relay.pick(sel); n == nil || n.id != ids[1] || sel.missed {
 		t.Fatal("the choice not used")
 	}
 	// automatic: the nearer by the callee's measurement (this server counted too)
-	sel = &nodeSel{tiers: []string{"standard"}, rtt: map[string]int{"platform": 40, ids[0]: 9, ids[1]: 30}}
+	sel = &nodeSel{level: 0, rtt: map[string]int{"platform": 40, ids[0]: 9, ids[1]: 30}}
 	if n := p.s.relay.pick(sel); n == nil || n.id != ids[0] {
 		t.Fatal("automatic: not the nearest")
 	}
@@ -651,7 +667,7 @@ func TestRelayPref(t *testing.T) {
 	for deadline := time.Now().Add(5 * time.Second); p.s.relay.nodesOnline() > 2 && time.Now().Before(deadline); {
 		time.Sleep(50 * time.Millisecond)
 	}
-	sel = &nodeSel{tiers: []string{"standard"}, pref: ids[1]}
+	sel = &nodeSel{level: 0, pref: ids[1]}
 	p.s.relay.pick(sel)
 	p.s.prefMissed(uid, sel.missed)
 	_, out := u.do("GET", "/api/nodes", nil, nil)
@@ -709,5 +725,63 @@ func TestNodeToken(t *testing.T) {
 	}
 	if st, _ := a.do("POST", "/api/admin/nodes/nope/token", obj{}, nil); st != 404 {
 		t.Fatalf("an unknown node: %d", st)
+	}
+}
+
+// TestRegions: a typed region goes into the library once (case and spaces aside, by code or name); the console names
+// them; one a node is in cannot be deleted; the old tiers migrate to plans (a tier no plan named: no plan)
+func TestRegions(t *testing.T) {
+	st := &State{RelayNodes: map[string]*RelayNodeRec{}, Plans: map[string]*PlanRec{
+		"0": {Level: 0, Name: "Free", Tiers: []string{"standard"}},
+		"1": {Level: 1, Name: "Pro"}, // (no tiers: took every one)
+		"2": {Level: 2, Name: "Gold", Tiers: []string{"gold", "standard"}},
+	}}
+	if c := ensureRegion(st, " Tokyo "); c != "tokyo" || st.Regions["tokyo"].NameEn != "Tokyo" {
+		t.Fatalf("new region %q %+v", c, st.Regions)
+	}
+	if c := ensureRegion(st, "TOKYO"); c != "tokyo" || len(st.Regions) != 1 {
+		t.Fatal("the same region twice")
+	}
+	if c := ensureRegion(st, "东京"); c != "东京" || st.Regions["东京"].NameZh != "东京" {
+		t.Fatalf("a Chinese one %q", c)
+	}
+	st.Regions["tokyo"].NameZh = "东京都"
+	if c := ensureRegion(st, "东京都"); c != "tokyo" {
+		t.Fatalf("by its other name %q", c)
+	}
+	st.RelayNodes["a"] = &RelayNodeRec{ID: "a", Tier: "gold", Region: "Osaka Bay"}
+	st.RelayNodes["b"] = &RelayNodeRec{ID: "b", Tier: "standard"}
+	st.RelayNodes["c"] = &RelayNodeRec{ID: "c", Tier: "nobody"}
+	if !migrateNodes(st) {
+		t.Fatal("nothing migrated")
+	}
+	if fmt.Sprint(st.RelayNodes["a"].Plans) != "[1 2]" || st.RelayNodes["b"].Plans != nil || fmt.Sprint(st.RelayNodes["c"].Plans) != "[1]" {
+		t.Fatalf("tiers to plans: a %v b %v c %v", st.RelayNodes["a"].Plans, st.RelayNodes["b"].Plans, st.RelayNodes["c"].Plans)
+	}
+	if st.RelayNodes["a"].Region != "osaka-bay" || st.Regions["osaka-bay"] == nil || st.Plans["0"].Tiers != nil || st.RelayNodes["a"].Tier != "" {
+		t.Fatalf("after: %+v %+v", st.RelayNodes["a"], st.Plans["0"])
+	}
+	if migrateNodes(st) {
+		t.Fatal("migrated twice")
+	}
+	// the console: names, the delete refused while a node is in it
+	p := newPlat(t, nil)
+	AddAccount(p.dir, "admin", "", "adminpass1", true)
+	a := p.web()
+	a.login("admin", "adminpass1")
+	_, out := a.do("POST", "/api/admin/nodes", obj{"name": "n1", "region": "Frankfurt"}, nil)
+	if st, _ := a.do("POST", "/api/admin/regions", obj{"code": "frankfurt", "name_en": "Frankfurt", "name_zh": "法兰克福", "sort": 5}, nil); st != 200 {
+		t.Fatalf("save %d", st)
+	}
+	if st, out := a.do("POST", "/api/admin/regions/frankfurt/delete", obj{}, nil); st != 409 || errKey(out) != "err_region_used" || out["detail"] != "n1" {
+		t.Fatalf("delete while used: %d %v", st, out)
+	}
+	a.do("POST", "/api/admin/nodes/"+out["id"].(string)+"/delete", obj{}, nil)
+	if st, _ := a.do("POST", "/api/admin/regions/frankfurt/delete", obj{}, nil); st != 200 {
+		t.Fatalf("delete %d", st)
+	}
+	_, out = a.do("GET", "/api/admin/regions", nil, nil)
+	if rows, _ := out["rows"].([]any); len(rows) != 0 {
+		t.Fatalf("left %v", rows)
 	}
 }

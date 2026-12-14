@@ -195,7 +195,7 @@ func (s *Server) onCall(c *Conn, m *Msg) {
 		return
 	}
 	if terms.allow {
-		sel := &nodeSel{tiers: terms.tiers, pref: terms.pref}
+		sel := &nodeSel{level: terms.level, pref: terms.pref}
 		if rep := s.probes.get(num); rep != nil {
 			sel.rtt = map[string]int{}
 			for _, x := range rep.Results {
