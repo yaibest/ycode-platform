@@ -199,6 +199,7 @@ type relayTerms struct {
 	freeUntil time.Time
 	reason    string   // quota, owner (relays need an owner)
 	tiers     []string // the relay node tiers (nil: all)
+	pref      string   // the billed account's relay node choice ("" automatic)
 }
 
 // relayPolicy: whether a call to this callee gets relays, and on what terms
@@ -219,7 +220,7 @@ func (s *Server) relayPolicy(callee uint64) relayTerms {
 			return false
 		}
 		u, p := usageOf(st, r.Owner, now)
-		t.billTo, t.kbps, t.tiers = r.Owner, p.RelayKbps, p.Tiers
+		t.billTo, t.kbps, t.tiers, t.pref = r.Owner, p.RelayKbps, p.Tiers, st.Accounts[r.Owner].RelayPref
 		if exhausted(u, p) {
 			t.allow, t.reason = false, "quota"
 		}

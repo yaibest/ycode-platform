@@ -468,6 +468,8 @@ func (s *Server) onApp(c *Conn, m *Msg) {
 		s.onRelayNodes(c, m)
 	case "probe_report":
 		s.onProbeReport(c, m)
+	case "relay_pref_set":
+		s.onRelayPrefSet(c, m)
 	case "auth_providers":
 		c.reply(m, obj{"providers": []string{}})
 	case "device_list":

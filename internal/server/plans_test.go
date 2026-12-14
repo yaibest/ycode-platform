@@ -577,3 +577,80 @@ func TestNodes(t *testing.T) {
 		t.Fatal("the node not chosen after its tier changed")
 	}
 }
+
+// TestRelayPref: the account's choice of relay node is used for its calls; not in the plan is refused; a computer of
+// the account changes it too (and is named as who did); with the node gone, calls go to the automatic one and the
+// choice shows "fallback"; automatic goes by the callee's measurement first
+func TestRelayPref(t *testing.T) {
+	p := newPlat(t, func(c *Config) { c.LocalRelayCap = 10 })
+	AddAccount(p.dir, "admin", "", "adminpass1", true)
+	uid, _ := AddAccount(p.dir, "owner", "", "password1", false)
+	a := p.web()
+	a.login("admin", "adminpass1")
+	ids := []string{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stops := []context.CancelFunc{}
+	for i, tier := range []string{"standard", "standard", "gold"} {
+		_, out := a.do("POST", "/api/admin/nodes", obj{"name": fmt.Sprintf("n%d", i), "tier": tier}, nil)
+		ids = append(ids, out["id"].(string))
+		nctx, stop := context.WithCancel(ctx)
+		stops = append(stops, stop)
+		go RunRelayNode(nctx, NodeConfig{Join: out["token"].(string), Control: "ws://" + p.addr + "/node", Public: "127.0.0.1", Listen: "127.0.0.1:0",
+			UDP: []string{"127.0.0.1:0"}, UDPPort: 1, TCPPort: 1, NoTLS: true, Capacity: 10})
+	}
+	for deadline := time.Now().Add(5 * time.Second); p.s.relay.nodesOnline() < 3 && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+	}
+	p.s.store.Do(func(st *State) bool {
+		st.Plans["0"] = &PlanRec{Level: 0, Name: "Free", Tiers: []string{"standard"}}
+		return true
+	})
+	u := p.web()
+	u.login("owner", "password1")
+	if st, out := u.do("POST", "/api/account/relay", obj{"node": ids[2]}, nil); st != 409 || errKey(out) != "err_not_in_plan" {
+		t.Fatalf("a gold node on a free plan: %d %v", st, out)
+	}
+	if st, _ := u.do("POST", "/api/account/relay", obj{"node": ids[1]}, nil); st != 200 {
+		t.Fatalf("choose: %d", st)
+	}
+	sel := &nodeSel{tiers: []string{"standard"}, pref: ids[1]}
+	if n := p.s.relay.pick(sel); n == nil || n.id != ids[1] || sel.missed {
+		t.Fatal("the choice not used")
+	}
+	// automatic: the nearer by the callee's measurement (this server counted too)
+	sel = &nodeSel{tiers: []string{"standard"}, rtt: map[string]int{"platform": 40, ids[0]: 9, ids[1]: 30}}
+	if n := p.s.relay.pick(sel); n == nil || n.id != ids[0] {
+		t.Fatal("automatic: not the nearest")
+	}
+	// a computer of the account changes it (back to automatic), and is named
+	id := npf.NewIdentity()
+	c := p.dial(id)
+	num := dataOf(p.enroll(c, enrollOpts{serial: "hw-p", hw: []string{"board", "disk", "mac"}}))["number"].(string)
+	p.login(c, num, nil)
+	c.reply(c.reqApp("account_login", obj{"login": "owner", "password": "password1", "sign_pub": npf.B64(id.SignPub[:]),
+		"key_sig": npf.B64(npf.Sign2(id.SignSK, "npf-client-key-v1", c.hash[:]))}, true), nil)
+	r := c.reply(c.reqApp("relay_pref_set", obj{"node": ""}, true), nil)
+	var pv struct{ Pref, PrefPrev, PrefBy string }
+	json.Unmarshal(r.Data, &struct {
+		Pref     *string `json:"pref"`
+		PrefPrev *string `json:"pref_prev"`
+		PrefBy   *string `json:"pref_by"`
+	}{&pv.Pref, &pv.PrefPrev, &pv.PrefBy})
+	if r.Status != "ok" || pv.Pref != "" || pv.PrefPrev != ids[1] || pv.PrefBy != "computer "+num {
+		t.Fatalf("set by a computer: %+v %+v", r, pv)
+	}
+	// the chosen node gone: passed over, shown as fallback, kept
+	u.do("POST", "/api/account/relay", obj{"node": ids[1]}, nil)
+	stops[1]()
+	for deadline := time.Now().Add(5 * time.Second); p.s.relay.nodesOnline() > 2 && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+	}
+	sel = &nodeSel{tiers: []string{"standard"}, pref: ids[1]}
+	p.s.relay.pick(sel)
+	p.s.prefMissed(uid, sel.missed)
+	_, out := u.do("GET", "/api/nodes", nil, nil)
+	if !sel.missed || out["pref"] != ids[1] || out["pref_state"] != "fallback" || out["pref_by"] != "web" {
+		t.Fatalf("fallback: %v %v", sel.missed, out)
+	}
+}

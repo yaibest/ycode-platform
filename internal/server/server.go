@@ -65,6 +65,7 @@ type Server struct {
 
 	relay  *Relay
 	probes probeStore // nodes.go: what each host measured
+	prefs  prefState  // nodes.go: accounts whose relay choice the last call passed over
 	lim    *limits
 	web    *web
 	quota  *quotas

@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sort"
 	"strconv"
@@ -178,15 +179,18 @@ func (s *Server) nodeList(tiers []string) []nodeView {
 
 func (s *Server) onRelayNodes(c *Conn, m *Msg) {
 	var tiers []string
+	var pv obj
 	s.store.Do(func(st *State) bool {
 		owner := ""
 		if r := st.Nodes[strconv.FormatUint(c.number, 10)]; r != nil {
 			owner = r.Owner
 		}
 		tiers = planTiers(st, owner)
+		pv = s.prefView(st, owner)
 		return false
 	})
-	c.reply(m, obj{"nodes": s.nodeList(tiers)})
+	pv["nodes"] = s.nodeList(tiers)
+	c.reply(m, pv)
 }
 
 // ---- what hosts measured ----
@@ -257,9 +261,11 @@ func (s *Server) onProbeReport(c *Conn, m *Msg) {
 func (w *web) userNodes(q *req) {
 	var tiers []string
 	var nums []uint64
+	var pv obj
 	names := map[uint64]string{}
 	w.s.store.Do(func(st *State) bool {
 		tiers = planTiers(st, q.acct.ID)
+		pv = w.s.prefView(st, q.acct.ID)
 		for k, r := range st.Nodes {
 			if r.Owner == q.acct.ID {
 				if n, err := strconv.ParseUint(k, 10, 64); err == nil {
@@ -277,7 +283,8 @@ func (w *web) userNodes(q *req) {
 			computers = append(computers, obj{"number": n, "name": names[n], "at": rep.At, "results": rep.Results})
 		}
 	}
-	q.ok(obj{"nodes": w.s.nodeList(tiers), "computers": computers, "tiers": tiers})
+	pv["nodes"], pv["computers"], pv["tiers"] = w.s.nodeList(tiers), computers, tiers
+	q.ok(pv)
 }
 
 // POST /api/admin/nodes/{id}/edit {name, region, tier}
@@ -345,4 +352,141 @@ func normTiers(ts []string) []string {
 		}
 	}
 	return out
+}
+
+// ---- the choice: an account's relay node (ycode platform.md "切换节点"; docs/design "其他客户端自动跟随") ----
+// Kept on the platform, so every computer of the account follows it from the next call on (the platform picks the
+// relays). Who may change it: the account's web session (CSRF, same site) or one of its computers (app request
+// relay_pref_set, over that computer's authenticated signaling). The others see who changed it and when (relay_nodes,
+// GET /api/nodes), and can undo it (the previous choice is kept). A choice that cannot take a call (offline, full,
+// no longer in the plan) is passed over for the automatic one and shown as such (pref_state fallback); it is kept.
+
+type prefState struct {
+	mu     sync.Mutex // guards missed (the calls' goroutines)
+	missed map[string]bool
+}
+
+func (s *Server) prefMissed(acct string, missed bool) {
+	s.prefs.mu.Lock()
+	defer s.prefs.mu.Unlock()
+	if s.prefs.missed == nil {
+		s.prefs.missed = map[string]bool{}
+	}
+	if missed {
+		s.prefs.missed[acct] = true
+	} else {
+		delete(s.prefs.missed, acct)
+	}
+}
+
+func (s *Server) prefFallback(acct string) bool {
+	s.prefs.mu.Lock()
+	defer s.prefs.mu.Unlock()
+	return s.prefs.missed[acct]
+}
+
+var errPrefNode = errors.New("not_found")
+var errPrefPlan = errors.New("not_in_plan")
+
+// setRelayPref: node "" automatic, "platform" this server's relay, else a node's id; by: who (shown to the others)
+func (s *Server) setRelayPref(acct, node, by string) error {
+	var err error
+	s.store.Do(func(st *State) bool {
+		a := st.Accounts[acct]
+		if a == nil {
+			err = errNoAccount
+			return false
+		}
+		if node != "" {
+			tier := tierStandard
+			if node != "platform" {
+				x := st.RelayNodes[node]
+				if x == nil || x.Disabled {
+					err = errPrefNode
+					return false
+				}
+				tier = tierOf(x.Tier)
+			} else if !(s.relay.hasLocal() && s.relay.localCap > 0) {
+				err = errPrefNode
+				return false
+			}
+			if !tierIn(tier, planTiers(st, acct)) {
+				err = errPrefPlan
+				return false
+			}
+		}
+		if a.RelayPref == node {
+			return false
+		}
+		a.RelayPrefPrev, a.RelayPref, a.RelayPrefBy, a.RelayPrefAt = a.RelayPref, node, clipText(by, 80), nowS()
+		return true
+	})
+	if err == nil {
+		s.prefMissed(acct, false)
+		s.logf("relay choice: account %s -> %q (by %s)", acct, node, by)
+	}
+	return err
+}
+
+// prefView: the account's choice as shown to its computers and its web page
+func (s *Server) prefView(st *State, acct string) obj {
+	a := st.Accounts[acct]
+	if a == nil {
+		return obj{"pref": ""}
+	}
+	name := ""
+	switch {
+	case a.RelayPref == "platform":
+		name = s.keys.Name
+	case a.RelayPref != "":
+		if x := st.RelayNodes[a.RelayPref]; x != nil {
+			name = x.Name
+		}
+	}
+	state := "ok"
+	if a.RelayPref != "" && s.prefFallback(acct) {
+		state = "fallback"
+	}
+	return obj{"pref": a.RelayPref, "pref_name": name, "pref_prev": a.RelayPrefPrev, "pref_by": a.RelayPrefBy, "pref_at": a.RelayPrefAt, "pref_state": state}
+}
+
+func (s *Server) onRelayPrefSet(c *Conn, m *Msg) {
+	var d struct {
+		Node string `json:"node"`
+	}
+	json.Unmarshal(m.Data, &d)
+	owner := ""
+	s.store.Do(func(st *State) bool {
+		if r := st.Nodes[strconv.FormatUint(c.number, 10)]; r != nil {
+			owner = r.Owner
+		}
+		return false
+	})
+	if owner == "" {
+		c.fail(m, "unauthorized", "this computer is in no account")
+		return
+	}
+	if err := s.setRelayPref(owner, clipText(d.Node, 40), "computer "+strconv.FormatUint(c.number, 10)); err != nil {
+		c.fail(m, err.Error(), "")
+		return
+	}
+	s.onRelayNodes(c, m)
+}
+
+// POST /api/account/relay {node}
+func (w *web) userRelayPref(q *req) {
+	var d struct {
+		Node string `json:"node"`
+	}
+	if !q.body(&d) {
+		return
+	}
+	switch err := w.s.setRelayPref(q.acct.ID, clipText(d.Node, 40), "web"); err {
+	case nil:
+		q.ok(obj{"ok": true})
+	case errPrefPlan:
+		q.fail(http.StatusConflict, "err_not_in_plan")
+	default:
+		q.fail(http.StatusNotFound, "err_not_found")
+	}
 }

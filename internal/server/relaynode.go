@@ -164,7 +164,33 @@ func (n *nodeConn) writer() {
 
 // pickNode: the relay node to put a new call on, nil for this server: the one with the most room, this server
 // counting as a node of localCap (0: always a node when there is one)
-func (r *Relay) pickNode(tiers []string) *nodeConn {
+func (r *Relay) pickNode(tiers []string) *nodeConn { return r.pick(&nodeSel{tiers: tiers}) }
+
+// pick: the account's choice when it can take the call (sel.missed when not), else the nearest by the callee's
+// measurement, else the one with the most room
+func (r *Relay) pick(sel *nodeSel) *nodeConn {
+	tiers := sel.tiers
+	if sel.pref != "" {
+		r.mu.Lock()
+		n := r.nodes[sel.pref]
+		local := len(r.byHint)
+		r.mu.Unlock()
+		switch {
+		case sel.pref == "platform" && r.hasLocal() && r.localCap > 0 && local < r.localCap && tierIn(tierStandard, tiers):
+			return nil
+		case n != nil && n.alive() && tierIn(n.tier, tiers) && n.room():
+			return n
+		}
+		sel.missed = true
+	}
+	if len(sel.rtt) > 0 {
+		if n, local, ok := r.nearest(sel); ok {
+			if local {
+				return nil
+			}
+			return n
+		}
+	}
 	r.mu.Lock()
 	var cands []*nodeConn
 	for _, n := range r.nodes {
@@ -413,6 +439,7 @@ func (w *web) nodeRoutes(h func(string, func(*req))) {
 	h("POST /api/admin/nodes/{id}/edit", w.admin(w.adminNodeEdit))
 	h("POST /api/admin/nodes/{id}/{op}", w.admin(w.adminNodeOp))
 	h("GET /api/nodes", w.user(w.userNodes))
+	h("POST /api/account/relay", w.user(w.userRelayPref))
 }
 
 func (w *web) adminNodes(q *req) {
@@ -848,4 +875,42 @@ func (r *Relay) nodeStats() obj {
 		}
 	}
 	return obj{"t": "stats", "allocs": as}
+}
+
+// nodeSel: what a call's relays are chosen by (plans.go relayTerms)
+type nodeSel struct {
+	tiers  []string
+	pref   string         // the account's choice ("" automatic)
+	rtt    map[string]int // the callee's measurement, ms by node id (nodes.go)
+	missed bool           // set: the choice could not take it (offline, full, not in the plan)
+}
+
+func (n *nodeConn) room() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.allocs < n.capacity
+}
+
+// nearest: the lowest measured round trip among the nodes the tiers allow and that have room; ok false: none measured
+func (r *Relay) nearest(sel *nodeSel) (*nodeConn, bool, bool) {
+	r.mu.Lock()
+	var cands []*nodeConn
+	for _, n := range r.nodes {
+		if tierIn(n.tier, sel.tiers) {
+			cands = append(cands, n)
+		}
+	}
+	local := len(r.byHint)
+	r.mu.Unlock()
+	best, bestRTT, isLocal := (*nodeConn)(nil), 1<<30, false
+	if ms, ok := sel.rtt["platform"]; ok && ms >= 0 && r.hasLocal() && r.localCap > 0 && local < r.localCap && tierIn(tierStandard, sel.tiers) {
+		bestRTT, isLocal = ms, true
+	}
+	for _, n := range cands {
+		ms, ok := sel.rtt[n.id]
+		if ok && ms >= 0 && ms < bestRTT && n.alive() && n.room() {
+			best, bestRTT, isLocal = n, ms, false
+		}
+	}
+	return best, isLocal, best != nil || isLocal
 }

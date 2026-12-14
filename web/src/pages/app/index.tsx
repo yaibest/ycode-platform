@@ -600,10 +600,27 @@ export function NodesPage() {
   const [pick, setPick] = useState(0)
   const comp = comps[Math.min(pick, Math.max(comps.length - 1, 0))]
   const measure = (id: string) => comp?.results.find(x => x.id === id)
+  const qc = useQueryClient()
+  const act = useActionToast()
+  const choose = async (node: string) => { if (await act(() => post('/account/relay', { node }), t('ok_saved'))) qc.invalidateQueries({ queryKey: ['user-nodes'] }) }
+  const d = r.data
+  const byWho = d?.pref_by === 'web' ? t('pref_by_web') : d?.pref_by ? d.pref_by.replace('computer ', t('pref_by_computer') + ' ') : ''
   return (
     <>
       <PageHeader eyebrow={t('nav_g_computers')} title={t('nav_nodes')} description={t('nodes_p')} />
       <ErrorAlert error={r.error} />
+      {d?.pref_state === 'fallback' && (
+        <Alert className="mb-4"><ActivityIcon /><AlertTitle>{t('pref_fallback_t', { name: d.pref_name || d.pref })}</AlertTitle><AlertDescription>{t('pref_fallback_p')}</AlertDescription></Alert>
+      )}
+      {d?.pref_at ? (
+        <Alert className="mb-4">
+          <ClockIcon />
+          <AlertTitle>{t('pref_changed', { who: byWho, when: ago(d.pref_at, t), name: d.pref ? (d.pref_name || d.pref) : t('pref_auto') })}</AlertTitle>
+          <AlertDescription className="flex flex-wrap items-center gap-2">{t('pref_changed_p')}
+            <Button size="sm" variant="outline" onClick={() => choose(d.pref_prev ?? '')}>{t('pref_undo', { name: d.pref_prev ? (d.nodes.find(n => n.id === d.pref_prev)?.name ?? d.pref_prev) : t('pref_auto') })}</Button>
+          </AlertDescription>
+        </Alert>
+      ) : null}
       {r.isPending ? <RowsSkeleton rows={4} /> : !r.data?.nodes.length ? <EmptyState icon={ActivityIcon} title={t('no_nodes_user')} /> : (
         <Card>
           <CardHeader>
@@ -614,12 +631,17 @@ export function NodesPage() {
           </CardHeader>
           <CardContent className="overflow-x-auto">
             <Table>
-              <TableHeader><TableRow><TableHead>{t('name')}</TableHead><TableHead>{t('tier')}</TableHead><TableHead>{t('status')}</TableHead><TableHead className="text-right">{t('load')}</TableHead><TableHead className="text-right">RTT</TableHead></TableRow></TableHeader>
+              <TableHeader><TableRow><TableHead className="w-24">{t('pref_use')}</TableHead><TableHead>{t('name')}</TableHead><TableHead>{t('tier')}</TableHead><TableHead>{t('status')}</TableHead><TableHead className="text-right">{t('load')}</TableHead><TableHead className="text-right">RTT</TableHead></TableRow></TableHeader>
               <TableBody>
+                <TableRow>
+                  <TableCell>{!d?.pref ? <Badge>{t('pref_chosen')}</Badge> : <Button size="sm" variant="ghost" onClick={() => choose('')}>{t('pref_choose')}</Button>}</TableCell>
+                  <TableCell colSpan={5}><div className="flex flex-col"><span className="font-medium">{t('pref_auto')}</span><span className="text-xs text-muted-foreground">{t('pref_auto_p')}</span></div></TableCell>
+                </TableRow>
                 {r.data.nodes.map(n => {
                   const m = measure(n.id)
                   return (
                     <TableRow key={n.id} className={n.in_plan ? '' : 'text-muted-foreground'}>
+                      <TableCell>{d?.pref === n.id ? <Badge>{t('pref_chosen')}</Badge> : n.in_plan ? <Button size="sm" variant="ghost" onClick={() => choose(n.id)}>{t('pref_choose')}</Button> : null}</TableCell>
                       <TableCell><div className="flex min-w-0 flex-col"><span className="truncate font-medium">{n.name}</span>{n.region && <span className="text-xs text-muted-foreground">{n.region}</span>}</div></TableCell>
                       <TableCell><Badge variant={n.in_plan ? 'secondary' : 'outline'}>{n.tier}</Badge>{!n.in_plan && <span className="ml-2 text-xs">{t('not_in_plan')}</span>}</TableCell>
                       <TableCell><OnlineBadge online={n.online} /></TableCell>

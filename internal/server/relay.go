@@ -248,8 +248,11 @@ func (r *Relay) alloc(k *Call, side int, udp bool) *Alloc {
 }
 
 // allocPair: both sides of a call, on this relay or on the relay node with the most room (both on the same one)
-func (r *Relay) allocPair(k *Call, udpA, udpB bool, tiers []string) (*Alloc, *Alloc) {
-	if n := r.pickNode(tiers); n != nil {
+func (r *Relay) allocPair(k *Call, udpA, udpB bool, sel *nodeSel) (*Alloc, *Alloc) {
+	if sel == nil {
+		sel = &nodeSel{}
+	}
+	if n := r.pick(sel); n != nil {
 		a, b := r.remoteAlloc(n, k, 0, udpA), r.remoteAlloc(n, k, 1, udpB)
 		r.mu.Lock()
 		a.peer, b.peer = b, a

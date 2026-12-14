@@ -89,4 +89,4 @@ export type Settings = {
 }
 export type NodeView = { id: string; name: string; region?: string; tier: string; in_plan: boolean; online: boolean; load: number; probe?: string }
 export type ProbeResult = { id: string; rtt_ms: number; loss: number }
-export type NodesData = { nodes: NodeView[]; computers: { number: number; name: string; at: number; results: ProbeResult[] }[] | null; tiers: string[] | null }
+export type NodesData = { pref: string; pref_name?: string; pref_prev?: string; pref_by?: string; pref_at?: number; pref_state?: string; nodes: NodeView[]; computers: { number: number; name: string; at: number; results: ProbeResult[] }[] | null; tiers: string[] | null }

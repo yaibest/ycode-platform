@@ -122,6 +122,11 @@ type AccountRec struct {
 	Level      int   `json:"level,omitempty"`
 	LevelUntil int64 `json:"level_until,omitempty"`
 	LevelStart int64 `json:"level_start,omitempty"`
+	// the relay node its calls use (nodes.go "the choice"): "" automatic, else a node's id ("platform" this server)
+	RelayPref     string `json:"relay_pref,omitempty"`
+	RelayPrefPrev string `json:"relay_pref_prev,omitempty"` // the one before (undo)
+	RelayPrefBy   string `json:"relay_pref_by,omitempty"`   // who chose it: "web" or "computer <number>"
+	RelayPrefAt   int64  `json:"relay_pref_at,omitempty"`
 }
 
 type ShareRec struct {

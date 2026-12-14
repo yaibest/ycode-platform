@@ -195,7 +195,17 @@ func (s *Server) onCall(c *Conn, m *Msg) {
 		return
 	}
 	if terms.allow {
-		k.alloc[0], k.alloc[1] = s.relay.allocPair(k, k.a.natUDP, k.b.natUDP, terms.tiers)
+		sel := &nodeSel{tiers: terms.tiers, pref: terms.pref}
+		if rep := s.probes.get(num); rep != nil {
+			sel.rtt = map[string]int{}
+			for _, x := range rep.Results {
+				sel.rtt[x.ID] = x.RTT
+			}
+		}
+		k.alloc[0], k.alloc[1] = s.relay.allocPair(k, k.a.natUDP, k.b.natUDP, sel)
+		if terms.billTo != "" {
+			s.prefMissed(terms.billTo, sel.missed)
+		}
 		s.relay.setTerms(terms, k.alloc[0], k.alloc[1])
 		k.rec.Relays = append(k.rec.Relays, k.alloc[0].mode+"/"+k.alloc[1].mode)
 		if k.alloc[0] != nil && k.alloc[0].node != nil {
