@@ -94,6 +94,7 @@ func (w *web) routes(mux *http.ServeMux) {
 	w.moreRoutes(h)
 	w.linkRoutes(h)
 	w.regionRoutes(h)
+	w.groupRoutes(h)
 	w.nodeRoutes(h)
 	mux.Handle("/api/", w.headers(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		jsonErr(rw, http.StatusNotFound, "err_not_found")

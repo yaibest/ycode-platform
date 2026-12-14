@@ -38,6 +38,7 @@ type State struct {
 	Tokens     map[string]*TokenRec     `json:"tokens,omitempty"`
 	RelayNodes map[string]*RelayNodeRec `json:"relay_nodes,omitempty"` // by id
 	Regions    map[string]*RegionRec    `json:"regions,omitempty"`     // by code (regions.go)
+	Groups     map[string]*GroupRec     `json:"groups,omitempty"`      // user groups by id (groups.go)
 }
 
 // Settings are the platform's own, changed in the console.

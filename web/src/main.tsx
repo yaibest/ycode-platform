@@ -5,7 +5,7 @@ import { createBrowserRouter, Navigate, RouterProvider, useLocation } from 'reac
 import {
   ActivityIcon, CircleDollarSignIcon, GlobeIcon, FileClockIcon, GaugeIcon, KeyRoundIcon, LaptopIcon, LayoutDashboardIcon, MailPlusIcon,
   MonitorIcon, PlusCircleIcon, ReceiptIcon, ServerIcon, Settings2Icon, ShareIcon, ShieldCheckIcon, SlidersHorizontalIcon,
-  UserCogIcon, UsersIcon,
+  UserCogIcon, UsersIcon, UsersRoundIcon,
 } from 'lucide-react'
 import { ApiError, get, useMe, type Stats } from '@/lib/api'
 import { LangProvider, useI18n } from '@/lib/i18n'
@@ -20,8 +20,8 @@ const appPage = (name: string) => lazy(() => import('@/pages/app').then(m => ({ 
 const adminPage = (name: string) => lazy(() => import('@/pages/admin').then(m => ({ default: (m as unknown as Record<string, ComponentType>)[name] })))
 const [Overview, Computers, AddComputer, Shares, PlanPage, Security, SettingsPage, LinkPage, NodesPage] =
   ['Overview', 'Computers', 'AddComputer', 'Shares', 'PlanPage', 'Security', 'SettingsPage', 'LinkPage', 'NodesPage'].map(appPage)
-const [Dashboard, Devices, DeviceDetail, Accounts, AccountDetail, Plans, Subscriptions, Invites, Servers, Calls, RegistrationSettings, PlatformSettings, AuditPage, RegionsPage] =
-  ['Dashboard', 'Devices', 'DeviceDetail', 'Accounts', 'AccountDetail', 'Plans', 'Subscriptions', 'Invites', 'Servers', 'Calls', 'RegistrationSettings', 'PlatformSettings', 'AuditPage', 'RegionsPage'].map(adminPage)
+const [Dashboard, Devices, DeviceDetail, Accounts, AccountDetail, Plans, Subscriptions, Invites, Servers, Calls, RegistrationSettings, PlatformSettings, AuditPage, RegionsPage, GroupsPage] =
+  ['Dashboard', 'Devices', 'DeviceDetail', 'Accounts', 'AccountDetail', 'Plans', 'Subscriptions', 'Invites', 'Servers', 'Calls', 'RegistrationSettings', 'PlatformSettings', 'AuditPage', 'RegionsPage', 'GroupsPage'].map(adminPage)
 const page = (C: ComponentType) => <Suspense fallback={<Skeleton className="h-64 w-full" />}><C /></Suspense>
 import './styles.css'
 
@@ -84,6 +84,7 @@ function ConsoleApp() {
     { items: [{ to: '/admin', label: t('dashboard'), icon: GaugeIcon, end: true }] },
     { label: t('nav_g_manage'), items: [
       { to: '/admin/accounts', label: t('accounts'), icon: UsersIcon, badge: stats.data?.pending || undefined },
+      { to: '/admin/groups', label: t('groups'), icon: UsersRoundIcon },
       { to: '/admin/devices', label: t('devices'), icon: MonitorIcon },
       { to: '/admin/invites', label: t('invites'), icon: MailPlusIcon },
     ] },
@@ -142,6 +143,7 @@ const router = createBrowserRouter([
       { path: 'invites', element: page(Invites) },
       { path: 'servers', element: page(Servers) },
       { path: 'regions', element: page(RegionsPage) },
+      { path: 'groups', element: page(GroupsPage) },
       { path: 'calls', element: page(Calls) },
       { path: 'registration', element: page(RegistrationSettings) },
       { path: 'platform', element: page(PlatformSettings) },

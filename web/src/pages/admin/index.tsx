@@ -13,6 +13,7 @@ import { useI18n } from '@/lib/i18n'
 import { Confirm, CopyField, EmptyState, ErrorAlert, OnlineBadge, PageHeader, RowsSkeleton, StatCard, UsageBar, useActionToast } from '@/components/common'
 import { DataTable, FormDrawer, InfoDrawer, Pager, TimeText, Trunc, type Column } from '@/components/data'
 import { useListParams } from '@/lib/list'
+import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -273,7 +274,7 @@ export function Accounts() {
   )
 }
 
-function SubscriptionDialog({ id, plan, plans, onDone }: { id: string; plan: PlanData; plans: Plan[]; onDone: () => void }) {
+function SubscriptionDialog({ id, plan, plans, plansFor, onDone }: { id: string; plan: PlanData; plans: Plan[]; plansFor: number[]; onDone: () => void }) {
   const { t } = useI18n()
   const act = useActionToast()
   const [open, setOpen] = useState(false)
@@ -281,52 +282,90 @@ function SubscriptionDialog({ id, plan, plans, onDone }: { id: string; plan: Pla
   const [months, setMonths] = useState('1')
   const [until, setUntil] = useState(plan.expires ? day(plan.expires) : '')
   const [note, setNote] = useState('')
+  const [force, setForce] = useState(false)
   useEffect(() => {
     if (!open || !months) return
     const d = new Date(Math.max(Date.now(), plan.expires * 1000))
     d.setMonth(d.getMonth() + Number(months))
     setUntil(d.toISOString().slice(0, 10))
   }, [months, open, plan.expires])
-  const save = async (e: FormEvent) => {
-    e.preventDefault()
+  const chosen = plans.find(p => String(p.level) === level)
+  const notFor = chosen?.scope === 'custom' && !plansFor.includes(chosen.level)
+  const save = async () => {
     const u = level === '0' || !until ? 0 : Math.floor(new Date(until + 'T23:59:59').getTime() / 1000)
-    if (await act(() => post(`/admin/accounts/${id}/subscription`, { level: Number(level), until: u, note }), t('ok_saved'))) { setOpen(false); onDone() }
+    const ok = await act(() => post(`/admin/accounts/${id}/subscription`, { level: Number(level), until: u, note, force }), t('ok_saved'))
+    if (ok) onDone()
+    return ok
   }
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild><Button><CircleDollarSignIcon data-icon="inline-start" />{t('set_plan')}</Button></DialogTrigger>
-      <DialogContent className="sm:max-w-md">
-        <form onSubmit={save} className="flex flex-col gap-4">
-          <DialogHeader><DialogTitle>{t('set_plan')}</DialogTitle><DialogDescription>{t('set_plan_p')}</DialogDescription></DialogHeader>
-          <FieldGroup>
+    <FormDrawer trigger={<Button><CircleDollarSignIcon data-icon="inline-start" />{t('set_plan')}</Button>} open={open} onOpenChange={v => { setOpen(v); setForce(false) }}
+      title={t('set_plan')} description={t('set_plan_p')} submit={t('save')} onSubmit={save} busy={notFor && !force}>
+      <FieldGroup>
+        <Field>
+          <FieldLabel>{t('plan')}</FieldLabel>
+          <Select value={level} onValueChange={v => { setLevel(v); setForce(false) }}>
+            <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent><SelectGroup>{plans.map(p => (
+              <SelectItem key={p.level} value={String(p.level)}>
+                {p.name} · {t('level')} {p.level}{p.scope === 'custom' ? ` · ${plansFor.includes(p.level) ? t('custom_for_them') : t('custom_not_for')}` : p.scope === 'internal' ? ` · ${t('scope_internal')}` : ''}
+              </SelectItem>
+            ))}</SelectGroup></SelectContent>
+          </Select>
+        </Field>
+        {notFor && (
+          <Alert variant="destructive">
+            <AlertTitle>{t('not_for_t')}</AlertTitle>
+            <AlertDescription className="flex flex-col gap-2">{t('not_for_p')}
+              <Field orientation="horizontal"><Checkbox id="sub-force" checked={force} onCheckedChange={v => setForce(!!v)} /><FieldLabel htmlFor="sub-force" className="font-normal">{t('assign_anyway')}</FieldLabel></Field>
+            </AlertDescription>
+          </Alert>
+        )}
+        {level !== '0' && (
+          <>
             <Field>
-              <FieldLabel>{t('plan')}</FieldLabel>
-              <Select value={level} onValueChange={setLevel}>
-                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                <SelectContent><SelectGroup>{plans.map(p => <SelectItem key={p.level} value={String(p.level)}>{p.name} · {t('level')} {p.level}</SelectItem>)}</SelectGroup></SelectContent>
-              </Select>
+              <FieldLabel>{t('length')}</FieldLabel>
+              <ToggleGroup type="single" variant="outline" value={months} onValueChange={v => setMonths(v)}>
+                {['1', '3', '6', '12'].map(m => <ToggleGroupItem key={m} value={m}>{m} {t('months_short')}</ToggleGroupItem>)}
+              </ToggleGroup>
             </Field>
-            {level !== '0' && (
-              <>
-                <Field>
-                  <FieldLabel>{t('length')}</FieldLabel>
-                  <ToggleGroup type="single" variant="outline" value={months} onValueChange={v => setMonths(v)}>
-                    {['1', '3', '6', '12'].map(m => <ToggleGroupItem key={m} value={m}>{m} {t('months_short')}</ToggleGroupItem>)}
-                  </ToggleGroup>
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="sub-until">{t('until_col')}</FieldLabel>
-                  <Input id="sub-until" type="date" value={until} onChange={e => { setUntil(e.target.value); setMonths('') }} />
-                  <FieldDescription>{t('until_hint')}</FieldDescription>
-                </Field>
-              </>
-            )}
-            <Field><FieldLabel htmlFor="sub-note">{t('note')}</FieldLabel><Input id="sub-note" value={note} onChange={e => setNote(e.target.value)} maxLength={200} placeholder={t('note_ph')} /></Field>
+            <Field>
+              <FieldLabel htmlFor="sub-until">{t('until_col')}</FieldLabel>
+              <Input id="sub-until" type="date" value={until} onChange={e => { setUntil(e.target.value); setMonths('') }} />
+              <FieldDescription>{t('until_hint')}</FieldDescription>
+            </Field>
+          </>
+        )}
+        <Field><FieldLabel htmlFor="sub-note">{t('note')}</FieldLabel><Input id="sub-note" value={note} onChange={e => setNote(e.target.value)} maxLength={200} placeholder={t('note_ph')} /></Field>
+      </FieldGroup>
+    </FormDrawer>
+  )
+}
+
+/** the groups an account is in (the custom plans for them follow) */
+function AccountGroups({ id, groups, onDone }: { id: string; groups: string[]; onDone: () => void }) {
+  const { t } = useI18n()
+  const act = useActionToast()
+  const all = useGroups()
+  const [sel, setSel] = useState<string[]>(groups)
+  useEffect(() => setSel(groups), [groups.join(',')]) // eslint-disable-line
+  const changed = sel.slice().sort().join(',') !== groups.slice().sort().join(',')
+  return (
+    <Card>
+      <CardHeader><CardTitle>{t('groups')}</CardTitle><CardDescription>{t('account_groups_p')}</CardDescription></CardHeader>
+      <CardContent>
+        {!all.data?.rows.length ? <p className="text-sm text-muted-foreground">{t('no_groups_yet')}</p> : (
+          <FieldGroup data-slot="checkbox-group" className="gap-2">
+            {all.data.rows.map(g => (
+              <Field key={g.id} orientation="horizontal">
+                <Checkbox id={`ag-${g.id}`} checked={sel.includes(g.id)} onCheckedChange={v => setSel(v ? [...sel, g.id] : sel.filter(x => x !== g.id))} />
+                <FieldLabel htmlFor={`ag-${g.id}`} className="font-normal">{g.name}{g.plans.length > 0 && <span className="text-muted-foreground"> · {g.plans.join(', ')}</span>}</FieldLabel>
+              </Field>
+            ))}
           </FieldGroup>
-          <DialogFooter><Button type="submit">{t('save')}</Button></DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+        )}
+      </CardContent>
+      {changed && <CardFooter><Button size="sm" onClick={async () => { if (await act(() => post(`/admin/accounts/${id}/groups`, { groups: sel }), t('ok_saved'))) onDone() }}>{t('save')}</Button></CardFooter>}
+    </Card>
   )
 }
 
@@ -338,7 +377,7 @@ export function AccountDetail() {
   const act = useActionToast()
   const [why, setWhy] = useState('')
   const [tempPw, setTempPw] = useState('')
-  const r = useQuery({ queryKey: ['acct', id], queryFn: () => get<{ account: AdminAccount; devices: Device[]; terminals: Terminal[]; sessions: Session[]; self: boolean; plan: PlanData; subs: SubRec[]; history: UsagePeriod[] }>(`/admin/accounts/${id}`) })
+  const r = useQuery({ queryKey: ['acct', id], queryFn: () => get<{ account: AdminAccount; devices: Device[]; terminals: Terminal[]; sessions: Session[]; self: boolean; plan: PlanData; subs: SubRec[]; history: UsagePeriod[]; groups: string[]; plans_for: number[] }>(`/admin/accounts/${id}`) })
   const plans = useQuery({ queryKey: ['admin-plans'], queryFn: () => get<{ plans: Plan[] }>('/admin/plans') })
   const refresh = () => { qc.invalidateQueries({ queryKey: ['acct', id] }); qc.invalidateQueries({ queryKey: ['accounts'] }) }
   const op = (o: string) => act(async () => { const res = await post<{ password?: string }>(`/admin/accounts/${id}/${o}`, { why }); if (res.password) setTempPw(res.password); if (o === 'delete' || o === 'reject') nav('/admin/accounts'); else refresh() })
@@ -350,7 +389,7 @@ export function AccountDetail() {
       <PageHeader eyebrow={`${t('accounts')} · ${a.id}`} title={a.name} description={<span className="font-mono">{a.login}{a.email ? ` · ${a.email}` : ''}</span>}>
         {a.pending && <><Button onClick={() => op('approve')}><UserCheckIcon data-icon="inline-start" />{t('approve')}</Button>
           <Confirm title={t('reject_t')} description={t('reject_p')} action={t('reject')} onConfirm={() => op('reject')} trigger={<Button variant="destructive">{t('reject')}</Button>} /></>}
-        {plans.data && <SubscriptionDialog id={a.id} plan={r.data.plan} plans={plans.data.plans} onDone={refresh} />}
+        {plans.data && <SubscriptionDialog id={a.id} plan={r.data.plan} plans={plans.data.plans} plansFor={r.data.plans_for ?? []} onDone={refresh} />}
         <DropdownMenu>
           <DropdownMenuTrigger asChild><Button variant="outline" size="icon" aria-label={t('more')}><MoreHorizontalIcon /></Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end">
@@ -407,68 +446,164 @@ export function AccountDetail() {
           )}
         </CardContent>
       </Card>
+      <AccountGroups id={a.id} groups={r.data.groups ?? []} onDone={refresh} />
     </>
   )
 }
 
 // ---- plans ----
 
+type GroupRow = { id: string; name: string; note?: string; count: number; plans: string[]; logins?: string[] }
+const useGroups = () => useQuery({ queryKey: ['groups'], queryFn: () => get<{ rows: GroupRow[] }>('/admin/groups') })
+
 function PlanDialog({ plan, onDone, trigger }: { plan?: Plan; onDone: () => void; trigger: React.ReactNode }) {
   const { t } = useI18n()
   const act = useActionToast()
+  const groups = useGroups()
   const [open, setOpen] = useState(false)
-  const blank: Plan = { level: 1, name: '', desc: '', monthly_bytes: 10 << 30, relay_kbps: 0, max_hosts: 0, prices: [{ months: 1, currency: 'USD', amount: 500 }], public: true }
+  const blank: Plan = { level: 1, name: '', desc: '', monthly_bytes: 10 * 2 ** 30, relay_kbps: 0, max_hosts: 0, prices: [{ months: 1, currency: 'USD', amount: 500 }], public: true, scope: 'public' }
   const [p, setP] = useState<Plan>(plan ?? blank)
-  const [gb, setGb] = useState(String((plan ?? blank).monthly_bytes / (1 << 30)))
-  useEffect(() => { if (open) { const x = plan ?? blank; setP(x); setGb(String(+(x.monthly_bytes / (1 << 30)).toFixed(2))) } }, [open]) // eslint-disable-line
+  const [gb, setGb] = useState(String((plan ?? blank).monthly_bytes / 2 ** 30))
+  const [logins, setLogins] = useState('')
+  useEffect(() => { if (open) { const x = plan ?? blank; setP({ ...x, scope: x.scope || (x.public ? 'public' : 'internal') }); setGb(String(+(x.monthly_bytes / 2 ** 30).toFixed(2))); setLogins((x.for_logins ?? []).join('\n')) } }, [open]) // eslint-disable-line
   const setPrice = (i: number, k: keyof Price, v: string) => setP({ ...p, prices: (p.prices ?? []).map((x, j) => j === i ? { ...x, [k]: k === 'currency' ? v.toUpperCase() : k === 'amount' ? Math.round(Number(v) * 100) : Number(v) } : x) })
-  const save = async (e: FormEvent) => {
-    e.preventDefault()
-    const body = { ...p, monthly_bytes: Math.round(Number(gb) * (1 << 30)) }
-    if (await act(() => post('/admin/plans', body), t('ok_saved'))) { setOpen(false); onDone() }
+  const save = async () => {
+    const body = { ...p, monthly_bytes: Math.round(Number(gb) * 2 ** 30), for_logins: logins.split(/[\s,]+/).filter(Boolean) }
+    let missing: string[] = []
+    const ok = await act(async () => { missing = (await post<{ missing: string[] }>('/admin/plans', body)).missing ?? [] }, t('ok_saved'))
+    if (ok && missing.length) toast.warning(t('not_found_logins', { logins: missing.join(', ') }))
+    if (ok) onDone()
+    return ok
   }
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>{trigger}</DialogTrigger>
-      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-lg">
-        <form onSubmit={save} className="flex flex-col gap-4">
-          <DialogHeader><DialogTitle>{plan ? t('edit_plan') : t('new_plan')}</DialogTitle><DialogDescription>{t('plan_dialog_p')}</DialogDescription></DialogHeader>
-          <FieldGroup>
-            <div className="grid grid-cols-[96px_1fr] gap-4">
-              <Field><FieldLabel htmlFor="pl-level">{t('level')}</FieldLabel><Input id="pl-level" type="number" min={0} max={99} value={p.level} disabled={!!plan} onChange={e => setP({ ...p, level: Number(e.target.value) })} /></Field>
-              <Field><FieldLabel htmlFor="pl-name">{t('name')}</FieldLabel><Input id="pl-name" value={p.name} onChange={e => setP({ ...p, name: e.target.value })} required maxLength={40} /></Field>
-            </div>
-            <Field><FieldLabel htmlFor="pl-desc">{t('description')}</FieldLabel><Textarea id="pl-desc" value={p.desc ?? ''} onChange={e => setP({ ...p, desc: e.target.value })} maxLength={300} rows={2} /></Field>
-            <div className="grid gap-4 sm:grid-cols-3">
-              <Field><FieldLabel htmlFor="pl-gb">{t('monthly_gb')}</FieldLabel><Input id="pl-gb" type="number" min={0} step="0.01" value={gb} onChange={e => setGb(e.target.value)} /><FieldDescription>{t('zero_unlimited')}</FieldDescription></Field>
-              <Field><FieldLabel htmlFor="pl-kbps">{t('speed_kbps')}</FieldLabel><Input id="pl-kbps" type="number" min={0} value={p.relay_kbps} onChange={e => setP({ ...p, relay_kbps: Number(e.target.value) })} /><FieldDescription>{t('zero_unlimited')}</FieldDescription></Field>
-              <Field><FieldLabel htmlFor="pl-hosts">{t('max_hosts')}</FieldLabel><Input id="pl-hosts" type="number" min={0} value={p.max_hosts} onChange={e => setP({ ...p, max_hosts: Number(e.target.value) })} /><FieldDescription>{t('zero_unlimited')}</FieldDescription></Field>
-            </div>
-            {p.level > 0 && (
-              <FieldSet>
-                <FieldLegend variant="label">{t('prices')}</FieldLegend>
-                <FieldDescription>{t('prices_p')}</FieldDescription>
-                <div className="flex flex-col gap-2">
-                  {(p.prices ?? []).map((x, i) => (
-                    <div key={i} className="grid grid-cols-[80px_80px_1fr_auto] items-center gap-2">
-                      <Input aria-label={t('months')} type="number" min={1} max={120} value={x.months} onChange={e => setPrice(i, 'months', e.target.value)} />
-                      <Input aria-label={t('currency')} value={x.currency} maxLength={3} onChange={e => setPrice(i, 'currency', e.target.value)} />
-                      <Input aria-label={t('amount')} type="number" min={0} step="0.01" value={x.amount / 100} onChange={e => setPrice(i, 'amount', e.target.value)} />
-                      <Button type="button" variant="ghost" size="icon-sm" aria-label={t('delete')} onClick={() => setP({ ...p, prices: (p.prices ?? []).filter((_, j) => j !== i) })}><Trash2Icon /></Button>
-                    </div>
-                  ))}
-                  <Button type="button" variant="outline" size="sm" className="self-start" onClick={() => setP({ ...p, prices: [...(p.prices ?? []), { months: 12, currency: p.prices?.[0]?.currency ?? 'USD', amount: 5000 }] })}><PlusIcon data-icon="inline-start" />{t('add_price')}</Button>
+    <FormDrawer trigger={trigger} open={open} onOpenChange={setOpen} wide title={plan ? t('edit_plan') : t('new_plan')} description={t('plan_dialog_p')} submit={t('save')} onSubmit={save}>
+      <FieldGroup>
+        <div className="grid grid-cols-[96px_1fr] gap-4">
+          <Field><FieldLabel htmlFor="pl-level">{t('level')}</FieldLabel><Input id="pl-level" type="number" min={0} max={99} value={p.level} disabled={!!plan} onChange={e => setP({ ...p, level: Number(e.target.value) })} /></Field>
+          <Field><FieldLabel htmlFor="pl-name">{t('name')}</FieldLabel><Input id="pl-name" value={p.name} onChange={e => setP({ ...p, name: e.target.value })} required maxLength={40} /></Field>
+        </div>
+        <Field><FieldLabel htmlFor="pl-desc">{t('description')}</FieldLabel><Textarea id="pl-desc" value={p.desc ?? ''} onChange={e => setP({ ...p, desc: e.target.value })} maxLength={300} rows={2} /></Field>
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Field><FieldLabel htmlFor="pl-gb">{t('monthly_gb')}</FieldLabel><Input id="pl-gb" type="number" min={0} step="0.01" value={gb} onChange={e => setGb(e.target.value)} /><FieldDescription>{t('zero_unlimited')}</FieldDescription></Field>
+          <Field><FieldLabel htmlFor="pl-kbps">{t('speed_kbps')}</FieldLabel><Input id="pl-kbps" type="number" min={0} value={p.relay_kbps} onChange={e => setP({ ...p, relay_kbps: Number(e.target.value) })} /><FieldDescription>{t('zero_unlimited')}</FieldDescription></Field>
+          <Field><FieldLabel htmlFor="pl-hosts">{t('max_hosts')}</FieldLabel><Input id="pl-hosts" type="number" min={0} value={p.max_hosts} onChange={e => setP({ ...p, max_hosts: Number(e.target.value) })} /><FieldDescription>{t('zero_unlimited')}</FieldDescription></Field>
+        </div>
+        {p.level > 0 && (
+          <FieldSet>
+            <FieldLegend variant="label">{t('prices')}</FieldLegend>
+            <FieldDescription>{t('prices_p')}</FieldDescription>
+            <div className="flex flex-col gap-2">
+              {(p.prices ?? []).map((x, i) => (
+                <div key={i} className="grid grid-cols-[80px_80px_1fr_auto] items-center gap-2">
+                  <Input aria-label={t('months')} type="number" min={1} max={120} value={x.months} onChange={e => setPrice(i, 'months', e.target.value)} />
+                  <Input aria-label={t('currency')} value={x.currency} maxLength={3} onChange={e => setPrice(i, 'currency', e.target.value)} />
+                  <Input aria-label={t('amount')} type="number" min={0} step="0.01" value={x.amount / 100} onChange={e => setPrice(i, 'amount', e.target.value)} />
+                  <Button type="button" variant="ghost" size="icon-sm" aria-label={t('delete')} onClick={() => setP({ ...p, prices: (p.prices ?? []).filter((_, j) => j !== i) })}><Trash2Icon /></Button>
                 </div>
-              </FieldSet>
-            )}
-            <FieldSeparator />
-            <Field orientation="horizontal"><FieldContent><FieldLabel htmlFor="pl-public">{t('public')}</FieldLabel><FieldDescription>{t('public_p')}</FieldDescription></FieldContent><Switch id="pl-public" checked={p.public} onCheckedChange={v => setP({ ...p, public: v })} /></Field>
-            {p.level > 0 && <Field orientation="horizontal"><FieldContent><FieldLabel htmlFor="pl-off">{t('off')}</FieldLabel><FieldDescription>{t('off_p')}</FieldDescription></FieldContent><Switch id="pl-off" checked={!!p.off} onCheckedChange={v => setP({ ...p, off: v })} /></Field>}
-          </FieldGroup>
-          <DialogFooter><Button type="submit">{t('save')}</Button></DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+              ))}
+              <Button type="button" variant="outline" size="sm" className="self-start" onClick={() => setP({ ...p, prices: [...(p.prices ?? []), { months: 12, currency: p.prices?.[0]?.currency ?? 'USD', amount: 5000 }] })}><PlusIcon data-icon="inline-start" />{t('add_price')}</Button>
+            </div>
+          </FieldSet>
+        )}
+        <FieldSeparator />
+        <FieldSet>
+          <FieldLegend variant="label">{t('plan_scope')}</FieldLegend>
+          <ToggleGroup type="single" variant="outline" value={p.scope} onValueChange={v => v && setP({ ...p, scope: v as Plan['scope'], public: v === 'public' })}>
+            <ToggleGroupItem value="public">{t('scope_public')}</ToggleGroupItem>
+            <ToggleGroupItem value="custom">{t('scope_custom')}</ToggleGroupItem>
+            <ToggleGroupItem value="internal">{t('scope_internal')}</ToggleGroupItem>
+          </ToggleGroup>
+          <FieldDescription>{t(`scope_${p.scope ?? 'public'}_p`)}</FieldDescription>
+        </FieldSet>
+        {p.scope === 'custom' && (
+          <>
+            <FieldSet>
+              <FieldLegend variant="label">{t('for_groups')}</FieldLegend>
+              {!groups.data?.rows.length ? <FieldDescription>{t('no_groups_yet')}</FieldDescription> : (
+                <FieldGroup data-slot="checkbox-group" className="gap-2">
+                  {groups.data.rows.map(g => (
+                    <Field key={g.id} orientation="horizontal">
+                      <Checkbox id={`pg-${g.id}`} checked={(p.for_groups ?? []).includes(g.id)} onCheckedChange={v => setP({ ...p, for_groups: v ? [...(p.for_groups ?? []), g.id] : (p.for_groups ?? []).filter(x => x !== g.id) })} />
+                      <FieldLabel htmlFor={`pg-${g.id}`} className="font-normal">{g.name} <span className="text-muted-foreground">· {t('members_n', { n: g.count })}</span></FieldLabel>
+                    </Field>
+                  ))}
+                </FieldGroup>
+              )}
+            </FieldSet>
+            <Field><FieldLabel htmlFor="pl-for">{t('for_accounts')}</FieldLabel><Textarea id="pl-for" value={logins} onChange={e => setLogins(e.target.value)} rows={4} className="font-mono text-xs" placeholder={'alice@example.com\nbob'} /><FieldDescription>{t('for_accounts_p')}</FieldDescription></Field>
+          </>
+        )}
+        {p.level > 0 && <Field orientation="horizontal"><FieldContent><FieldLabel htmlFor="pl-off">{t('off')}</FieldLabel><FieldDescription>{t('off_p')}</FieldDescription></FieldContent><Switch id="pl-off" checked={!!p.off} onCheckedChange={v => setP({ ...p, off: v })} /></Field>}
+      </FieldGroup>
+    </FormDrawer>
+  )
+}
+
+/** the user groups: a small list (200 at most); a group's members by login */
+export function GroupsPage() {
+  const { t } = useI18n()
+  const qc = useQueryClient()
+  const act = useActionToast()
+  const r = useGroups()
+  const refresh = () => qc.invalidateQueries({ queryKey: ['groups'] })
+  return (
+    <>
+      <PageHeader eyebrow={t('nav_console')} title={t('groups')} description={t('groups_p')}>
+        <GroupDrawer trigger={<Button><PlusIcon data-icon="inline-start" />{t('add_group')}</Button>} onDone={refresh} />
+      </PageHeader>
+      <Card>
+        <CardContent>
+          <DataTable rows={r.data?.rows} loading={r.isPending} error={r.error} retry={() => r.refetch()} rowKey={g => g.id}
+            empty={{ icon: UsersIcon, title: t('no_groups'), description: t('no_groups_p') }}
+            columns={[
+              { key: 'name', header: t('name'), cell: g => <div className="flex min-w-0 flex-col"><span className="font-medium">{g.name}</span>{g.note && <Trunc text={g.note} className="text-xs text-muted-foreground" />}</div> },
+              { key: 'count', header: t('members'), align: 'right', mono: true, cell: g => g.count },
+              { key: 'plans', header: t('custom_plans'), cell: g => g.plans.length ? <Trunc text={g.plans.join(', ')} /> : <span className="text-muted-foreground">—</span> },
+              { key: 'menu', header: <span className="sr-only">{t('actions')}</span>, className: 'w-10', cell: g => (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={t('actions')}><MoreHorizontalIcon /></Button></DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuGroup><GroupDrawer group={g} onDone={refresh} trigger={<DropdownMenuItem onSelect={e => e.preventDefault()}>{t('edit')}</DropdownMenuItem>} /></DropdownMenuGroup>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuGroup>
+                      <Confirm title={t('delete_group_t')} description={t('delete_group_p')} action={t('delete')} onConfirm={async () => { await act(() => post(`/admin/groups/${g.id}/delete`)); refresh() }}
+                        trigger={<DropdownMenuItem variant="destructive" onSelect={e => e.preventDefault()}>{t('delete')}</DropdownMenuItem>} />
+                    </DropdownMenuGroup>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) },
+            ]} />
+        </CardContent>
+      </Card>
+    </>
+  )
+}
+
+function GroupDrawer({ group, trigger, onDone }: { group?: GroupRow; trigger: React.ReactNode; onDone: () => void }) {
+  const { t } = useI18n()
+  const act = useActionToast()
+  const [open, setOpen] = useState(false)
+  const [f, setF] = useState({ name: '', note: '', logins: '' })
+  useEffect(() => {
+    if (!open) return
+    setF({ name: group?.name ?? '', note: group?.note ?? '', logins: '' })
+    if (group) get<{ rows: GroupRow[] }>(`/admin/groups?id=${group.id}`).then(r => setF(x => ({ ...x, logins: (r.rows[0]?.logins ?? []).join('\n') }))).catch(() => {})
+  }, [open]) // eslint-disable-line
+  const save = async () => {
+    let missing: string[] = []
+    const ok = await act(async () => { missing = (await post<{ missing: string[] }>('/admin/groups', { id: group?.id ?? '', name: f.name, note: f.note, logins: f.logins.split(/[\s,]+/).filter(Boolean) })).missing ?? [] }, t('ok_saved'))
+    if (ok && missing.length) toast.warning(t('not_found_logins', { logins: missing.join(', ') }))
+    if (ok) onDone()
+    return ok
+  }
+  return (
+    <FormDrawer trigger={trigger} open={open} onOpenChange={setOpen} title={group ? t('edit_group') : t('add_group')} description={t('group_drawer_p')} submit={group ? t('save') : t('create')} onSubmit={save}>
+      <FieldGroup>
+        <Field><FieldLabel htmlFor="gr-name">{t('name')}</FieldLabel><Input id="gr-name" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} required maxLength={60} /></Field>
+        <Field><FieldLabel htmlFor="gr-note">{t('note')}</FieldLabel><Input id="gr-note" value={f.note} onChange={e => setF({ ...f, note: e.target.value })} maxLength={200} /></Field>
+        <Field><FieldLabel htmlFor="gr-members">{t('members')}</FieldLabel><Textarea id="gr-members" value={f.logins} onChange={e => setF({ ...f, logins: e.target.value })} rows={10} className="font-mono text-xs" placeholder={'alice@example.com\nbob'} /><FieldDescription>{t('members_p')}</FieldDescription></Field>
+      </FieldGroup>
+    </FormDrawer>
   )
 }
 
@@ -489,7 +624,7 @@ export function Plans() {
           {r.data?.plans.map(p => (
             <Card key={p.level}>
               <CardHeader>
-                <CardDescription className="flex items-center gap-2"><span className="cap">{t('level')} {p.level}</span>{!p.public && <Badge variant="outline">{t('hidden')}</Badge>}{p.off && <Badge variant="destructive">{t('off')}</Badge>}</CardDescription>
+                <CardDescription className="flex items-center gap-2"><span className="cap">{t('level')} {p.level}</span>{(p.scope ?? (p.public ? 'public' : 'internal')) !== 'public' && <Badge variant="outline">{t(`scope_${p.scope ?? 'internal'}`)}</Badge>}{p.off && <Badge variant="destructive">{t('off')}</Badge>}</CardDescription>
                 <CardTitle className="text-lg">{p.name}</CardTitle>
                 {p.desc && <CardDescription>{p.desc}</CardDescription>}
                 <CardAction><Badge variant="secondary"><UsersIcon data-icon="inline-start" />{p.accounts ?? 0}</Badge></CardAction>

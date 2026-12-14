@@ -337,8 +337,19 @@ func (w *web) adminAccount(q *req) {
 	if hist == nil {
 		hist = []UsagePeriod{}
 	}
+	groups, plansForAcct := []string{}, []int{}
+	w.s.store.Do(func(st *State) bool {
+		groups = groupsOf(st, id)
+		for _, p := range st.Plans {
+			if planScope(p) == scopeCustom && planFor(st, p, id) {
+				plansForAcct = append(plansForAcct, p.Level)
+			}
+		}
+		sort.Ints(plansForAcct)
+		return false
+	})
 	q.ok(obj{"account": a, "devices": devs, "terminals": terms, "sessions": sess, "self": id == q.acct.ID,
-		"plan": w.s.planData(id), "subs": subs, "history": hist})
+		"plan": w.s.planData(id), "subs": subs, "history": hist, "groups": groups, "plans_for": plansForAcct})
 }
 
 func (w *web) adminAccountOp(q *req) {

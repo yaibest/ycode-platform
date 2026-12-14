@@ -785,3 +785,83 @@ func TestRegions(t *testing.T) {
 		t.Fatalf("left %v", rows)
 	}
 }
+
+// TestGroups: a custom plan is offered to the accounts and groups it names, nowhere else (the pricing page, others);
+// assigning it to another asks first (force); a deleted group or account leaves the plans that named it
+func TestGroups(t *testing.T) {
+	p := newPlat(t, nil)
+	AddAccount(p.dir, "admin", "", "adminpass1", true)
+	ann, _ := AddAccount(p.dir, "ann", "", "password1", false)
+	bob, _ := AddAccount(p.dir, "bob", "", "password1", false)
+	AddAccount(p.dir, "cid", "", "password1", false)
+	a := p.web()
+	a.login("admin", "adminpass1")
+	_, out := a.do("POST", "/api/admin/groups", obj{"name": "Team X", "logins": []string{"bob", "nobody"}}, nil)
+	gid, _ := out["id"].(string)
+	if gid == "" || fmt.Sprint(out["missing"]) != "[nobody]" {
+		t.Fatalf("group: %v", out)
+	}
+	st, out := a.do("POST", "/api/admin/plans", obj{"level": 5, "name": "Acme", "monthly_bytes": 0, "relay_kbps": 0, "max_hosts": 0,
+		"scope": "custom", "for_logins": []string{"ANN"}, "for_groups": []string{gid, "gone"}}, nil)
+	if st != 200 {
+		t.Fatalf("plan: %d %v", st, out)
+	}
+	plans := func(w *webc) string {
+		_, o := w.do("GET", "/api/account/plan", nil, nil)
+		var names []string
+		for _, x := range o["plans"].([]any) {
+			m := x.(map[string]any)
+			names = append(names, fmt.Sprintf("%v %v", m["name"], m["custom"] == true))
+		}
+		return strings.Join(names, ",")
+	}
+	for login, want := range map[string]bool{"ann": true, "bob": true, "cid": false} {
+		w := p.web()
+		w.login(login, "password1")
+		if got := strings.Contains(plans(w), "Acme true"); got != want {
+			t.Fatalf("%s sees Acme: %v (%s)", login, got, plans(w))
+		}
+	}
+	if _, o := p.web().do("GET", "/api/plans", nil, nil); strings.Contains(fmt.Sprint(o), "Acme") || strings.Contains(fmt.Sprint(o), "for_accounts") {
+		t.Fatalf("the pricing page shows a custom plan: %v", o)
+	}
+	_, o := a.do("GET", "/api/admin/plans", nil, nil)
+	if !strings.Contains(fmt.Sprint(o), "for_logins:[ann]") || !strings.Contains(fmt.Sprint(o), "scope:custom") {
+		t.Fatalf("console plans: %v", o)
+	}
+	// cid: not for them: asked first
+	_, o = a.do("GET", "/api/admin/accounts", nil, nil)
+	var cid string
+	for _, x := range o["rows"].([]any) {
+		if m := x.(map[string]any); m["login"] == "cid" {
+			cid = m["id"].(string)
+		}
+	}
+	if st, o := a.do("POST", "/api/admin/accounts/"+cid+"/subscription", obj{"level": 5}, nil); st != 409 || errKey(o) != "err_plan_not_for" {
+		t.Fatalf("not for cid: %d %v", st, o)
+	}
+	if st, _ := a.do("POST", "/api/admin/accounts/"+cid+"/subscription", obj{"level": 5, "force": true}, nil); st != 200 {
+		t.Fatalf("forced: %d", st)
+	}
+	if st, _ := a.do("POST", "/api/admin/accounts/"+ann+"/subscription", obj{"level": 5}, nil); st != 200 {
+		t.Fatalf("for ann: %d", st)
+	}
+	// the account page's groups; a group gone, an account gone
+	if st, _ := a.do("POST", "/api/admin/accounts/"+cid+"/groups", obj{"groups": []string{gid}}, nil); st != 200 {
+		t.Fatal("groups of cid")
+	}
+	_, o = a.do("GET", "/api/admin/accounts/"+cid, nil, nil)
+	if fmt.Sprint(o["groups"]) != "["+gid+"]" || fmt.Sprint(o["plans_for"]) != "[5]" {
+		t.Fatalf("account detail: %v %v", o["groups"], o["plans_for"])
+	}
+	a.do("POST", "/api/admin/groups/"+gid+"/delete", obj{}, nil)
+	a.do("POST", "/api/admin/accounts/"+ann+"/delete", obj{}, nil)
+	p.s.store.Do(func(st *State) bool {
+		x := st.Plans["5"]
+		if x.ForGroups != nil || x.ForAccounts != nil {
+			t.Fatalf("left: %+v", x)
+		}
+		return false
+	})
+	_ = bob
+}

@@ -1,7 +1,6 @@
 package server
 
 import (
-	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -40,7 +39,10 @@ type PlanRec struct {
 	RelayKbps    int      `json:"relay_kbps"`    // 0: unlimited
 	MaxHosts     int      `json:"max_hosts"`     // 0: unlimited (the platform's own)
 	Prices       []Price  `json:"prices,omitempty"`
-	Public       bool     `json:"public"` // listed for users
+	Public       bool     `json:"public"`                 // listed for users (kept with Scope: public)
+	Scope        string   `json:"scope,omitempty"`        // public, custom or internal (groups.go; "" before scopes: by Public)
+	ForAccounts  []string `json:"for_accounts,omitempty"` // a custom plan: the accounts it is for (ids)
+	ForGroups    []string `json:"for_groups,omitempty"`   // and the groups
 	Off          bool     `json:"off,omitempty"`
 	Tiers        []string `json:"tiers,omitempty"` // (before 2026-12-14: relay node tiers; migrated to the nodes' Plans at start, then cleared)
 }
@@ -439,25 +441,6 @@ func planObj(p PlanRec) obj {
 	return o
 }
 
-// plansList: the plans users may see (and the account's own, even when off), lowest level first
-func plansList(st *State, mine int) []PlanRec {
-	var out []PlanRec
-	seen0 := false
-	for _, p := range st.Plans {
-		if p.Level == 0 {
-			seen0 = true
-		}
-		if (p.Public && !p.Off) || p.Level == mine {
-			out = append(out, *p)
-		}
-	}
-	if !seen0 {
-		out = append(out, freePlan())
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Level < out[j].Level })
-	return out
-}
-
 func (s *Server) planData(acct string) obj {
 	now := nowS()
 	var d obj
@@ -483,8 +466,8 @@ func (s *Server) onPlanList(c *Conn, m *Msg) {
 		a := st.Accounts[c.account]
 		p, start := planOf(st, a, nowS())
 		level = p.Level
-		for _, x := range plansList(st, level) {
-			plans = append(plans, planObj(x))
+		for _, x := range plansFor(st, c.account, level) {
+			plans = append(plans, planObj(x.PlanRec))
 		}
 		if a != nil && a.Level > 0 {
 			sub = obj{"level": a.Level, "start": start, "expires": a.LevelUntil}

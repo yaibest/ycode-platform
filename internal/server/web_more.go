@@ -213,24 +213,25 @@ func (w *web) resetPassword(q *req) {
 
 type planOut struct {
 	PlanRec
-	Accounts int `json:"accounts,omitempty"` // (the console's: accounts on it now)
+	Accounts  int      `json:"accounts,omitempty"`   // (the console's: accounts on it now)
+	ForLogins []string `json:"for_logins,omitempty"` // a custom plan's accounts by login (groups.go)
 }
 
 func (w *web) publicPlans(q *req) {
-	var out []PlanRec
-	w.s.store.Do(func(st *State) bool { out = plansList(st, -1); return false })
+	var out []planView
+	w.s.store.Do(func(st *State) bool { out = plansFor(st, "", -1); return false })
 	q.ok(obj{"plans": out, "contact": w.s.settings().Contact, "pay": false})
 }
 
 func (w *web) accountPlan(q *req) {
 	acct := q.acct.ID
-	var plans []PlanRec
+	var plans []planView
 	var hist []UsagePeriod
 	var subs []SubRec
 	w.s.store.Do(func(st *State) bool {
 		a := st.Accounts[acct]
 		mine, _ := planOf(st, a, nowS())
-		plans = plansList(st, mine.Level)
+		plans = plansFor(st, acct, mine.Level)
 		if u, _ := usageOf(st, acct, nowS()); u != nil {
 			hist = u.Hist
 		}
@@ -276,10 +277,12 @@ func (w *web) adminPlans(q *req) {
 			if p.Level == 0 {
 				seen0 = true
 			}
-			out = append(out, planOut{*p, count[p.Level]})
+			x := planOut{PlanRec: *p, Accounts: count[p.Level], ForLogins: forLogins(st, p)}
+			x.Scope = planScope(p)
+			out = append(out, x)
 		}
 		if !seen0 {
-			out = append(out, planOut{freePlan(), count[0]})
+			out = append(out, planOut{PlanRec: freePlan(), Accounts: count[0]})
 		}
 		return false
 	})
@@ -288,10 +291,14 @@ func (w *web) adminPlans(q *req) {
 }
 
 func (w *web) adminPlanSave(q *req) {
-	var p PlanRec
-	if !q.body(&p) {
+	var d struct {
+		PlanRec
+		ForLogins []string `json:"for_logins"`
+	}
+	if !q.body(&d) {
 		return
 	}
+	p := d.PlanRec
 	p.Name = clip(strings.TrimSpace(p.Name), 40)
 	p.Desc = clip(strings.TrimSpace(p.Desc), 300)
 	p.Tiers = nil
@@ -311,9 +318,17 @@ func (w *web) adminPlanSave(q *req) {
 		p.Off = false // (the free level is always there)
 		p.Prices = nil
 	}
-	w.s.store.Do(func(st *State) bool { st.Plans[strconv.Itoa(p.Level)] = &p; return true })
+	var missing []string
+	w.s.store.Do(func(st *State) bool {
+		missing = planScopeSave(st, &p, d.ForLogins)
+		st.Plans[strconv.Itoa(p.Level)] = &p
+		return true
+	})
 	w.did(q, "plan_save", strconv.Itoa(p.Level))
-	q.ok(nil)
+	if missing == nil {
+		missing = []string{}
+	}
+	q.ok(obj{"ok": true, "missing": missing})
 }
 
 func (w *web) adminPlanDelete(q *req) {
@@ -354,11 +369,23 @@ func (w *web) adminSubscription(q *req) {
 		Level int    `json:"level"`
 		Until int64  `json:"until"`
 		Note  string `json:"note"`
+		Force bool   `json:"force"` // a custom plan for others: given anyway
 	}
 	if !q.body(&d) {
 		return
 	}
 	id := q.r.PathValue("id")
+	notFor := false
+	w.s.store.Do(func(st *State) bool {
+		if p := st.Plans[strconv.Itoa(d.Level)]; p != nil && planScope(p) == scopeCustom && !planFor(st, p, id) {
+			notFor = true
+		}
+		return false
+	})
+	if notFor && !d.Force {
+		q.fail(http.StatusConflict, "err_plan_not_for")
+		return
+	}
 	if d.Until != 0 && d.Until <= nowS() {
 		q.fail(http.StatusBadRequest, "err_until")
 		return

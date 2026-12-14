@@ -317,6 +317,7 @@ func (s *Server) deleteAccount(acct string) bool {
 				delete(st.WebSessions, h)
 			}
 		}
+		dropAccountEverywhere(st, acct)
 		delete(st.Accounts, acct)
 		done = true
 		return true

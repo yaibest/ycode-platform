@@ -58,7 +58,7 @@ export function Pricing({ plans, current, action }: { plans: Plan[]; current?: n
           <Card key={p.level} className={p.level === current ? 'border-brand/60 ring-1 ring-brand/30' : undefined}>
             <CardHeader>
               <CardDescription className="flex items-center gap-2"><span className="cap">{t('level')} {p.level}</span>{p.level === current && <Badge variant="secondary">{t('current_plan')}</Badge>}</CardDescription>
-              <CardTitle className="text-xl">{p.name}</CardTitle>
+              <CardTitle className="flex items-center gap-2 text-xl">{p.name}{p.custom && <Badge variant="secondary">{t('offered_to_you')}</Badge>}</CardTitle>
               <div className="pt-1">
                 {p.level === 0 || !cheapest ? <span className="text-2xl font-semibold">{t('free')}</span> : (
                   <span className="text-2xl font-semibold">{price(cheapest.amount / cheapest.months, cheapest.currency, lang)}<span className="text-sm font-normal text-muted-foreground"> / {t('month')}</span></span>

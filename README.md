@@ -149,6 +149,13 @@ relays slow to 128 kbit/s and new calls get `quota`. Speed is a token bucket
 (2 s burst); a datagram over it waits at most 250 ms, else it is dropped. An
 ended plan falls back to the free one (level 0) and is logged as `expired`.
 
+**User groups and custom plans**: the console keeps user groups (a name, a note,
+members by login or e-mail). A plan's scope is public (the pricing page and every
+account's plan page), custom (offered only to the accounts and groups it names,
+on their plan page) or internal (the console only). There is no payment: the
+console assigns plans; a custom plan given to an account it is not for asks
+first (`force`). A deleted group or account leaves the plans that named it.
+
 **Adding a computer**: by the browser, YCode's "Log in with the browser" (or
 `ycode remote link`) asks `POST /api/link/start` (no session) for a device
 code (its secret, kept hashed) and a user code, and opens `/app/link?code=…`:
