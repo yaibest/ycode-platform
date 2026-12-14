@@ -33,15 +33,16 @@ type Price struct {
 }
 
 type PlanRec struct {
-	Level        int     `json:"level"`
-	Name         string  `json:"name"`
-	Desc         string  `json:"desc,omitempty"`
-	MonthlyBytes int64   `json:"monthly_bytes"` // 0: unlimited
-	RelayKbps    int     `json:"relay_kbps"`    // 0: unlimited
-	MaxHosts     int     `json:"max_hosts"`     // 0: unlimited (the platform's own)
-	Prices       []Price `json:"prices,omitempty"`
-	Public       bool    `json:"public"` // listed for users
-	Off          bool    `json:"off,omitempty"`
+	Level        int      `json:"level"`
+	Name         string   `json:"name"`
+	Desc         string   `json:"desc,omitempty"`
+	MonthlyBytes int64    `json:"monthly_bytes"` // 0: unlimited
+	RelayKbps    int      `json:"relay_kbps"`    // 0: unlimited
+	MaxHosts     int      `json:"max_hosts"`     // 0: unlimited (the platform's own)
+	Prices       []Price  `json:"prices,omitempty"`
+	Public       bool     `json:"public"` // listed for users
+	Off          bool     `json:"off,omitempty"`
+	Tiers        []string `json:"tiers,omitempty"` // the relay node tiers it includes (none: all; nodes.go)
 }
 
 // SubRec: one change of an account's subscription
@@ -196,7 +197,8 @@ type relayTerms struct {
 	billTo    string // the callee's owner ("" none: not billed)
 	kbps      int    // 0: unlimited
 	freeUntil time.Time
-	reason    string // quota, owner (relays need an owner)
+	reason    string   // quota, owner (relays need an owner)
+	tiers     []string // the relay node tiers (nil: all)
 }
 
 // relayPolicy: whether a call to this callee gets relays, and on what terms
@@ -211,13 +213,13 @@ func (s *Server) relayPolicy(callee uint64) relayTerms {
 			} else {
 				t.kbps = freePlan().RelayKbps // (no account to bill: the free level's rate)
 				if x := st.Plans["0"]; x != nil {
-					t.kbps = x.RelayKbps
+					t.kbps, t.tiers = x.RelayKbps, x.Tiers
 				}
 			}
 			return false
 		}
 		u, p := usageOf(st, r.Owner, now)
-		t.billTo, t.kbps = r.Owner, p.RelayKbps
+		t.billTo, t.kbps, t.tiers = r.Owner, p.RelayKbps, p.Tiers
 		if exhausted(u, p) {
 			t.allow, t.reason = false, "quota"
 		}

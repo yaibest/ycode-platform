@@ -6,7 +6,7 @@ import {
   ActivityIcon, CheckCircle2Icon, ClockIcon, GlobeIcon, XCircleIcon, KeyRoundIcon, LaptopIcon, MonitorIcon, MoreHorizontalIcon, PencilIcon, PlusIcon, QrCodeIcon,
   RefreshCwIcon, ShareIcon, Trash2Icon, WifiIcon,
 } from 'lucide-react'
-import { get, post, useMe, type AccountData, type AccountPlan, type Device } from '@/lib/api'
+import { get, post, useMe, type AccountData, type AccountPlan, type Device, type NodesData } from '@/lib/api'
 import { ago, bytes, date, day, kbps } from '@/lib/format'
 import { useI18n } from '@/lib/i18n'
 import { Confirm, CopyField, EmptyState, ErrorAlert, OnlineBadge, PageHeader, RowsSkeleton, StatCard, UsageBar, useActionToast } from '@/components/common'
@@ -588,6 +588,51 @@ export function LinkPage() {
           </>
         )}
       </Card>
+    </>
+  )
+}
+
+/** /app/nodes: the relay servers, which the plan includes, and how far each is from the user's computers */
+export function NodesPage() {
+  const { t } = useI18n()
+  const r = useQuery({ queryKey: ['user-nodes'], queryFn: () => get<NodesData>('/nodes'), refetchInterval: 30_000 })
+  const comps = r.data?.computers ?? []
+  const [pick, setPick] = useState(0)
+  const comp = comps[Math.min(pick, Math.max(comps.length - 1, 0))]
+  const measure = (id: string) => comp?.results.find(x => x.id === id)
+  return (
+    <>
+      <PageHeader eyebrow={t('nav_g_computers')} title={t('nav_nodes')} description={t('nodes_p')} />
+      <ErrorAlert error={r.error} />
+      {r.isPending ? <RowsSkeleton rows={4} /> : !r.data?.nodes.length ? <EmptyState icon={ActivityIcon} title={t('no_nodes_user')} /> : (
+        <Card>
+          <CardHeader>
+            <CardDescription>{comp ? t('measured_by', { name: comp.name || String(comp.number) }) + ' · ' + ago(comp.at, t) : t('no_measure')}</CardDescription>
+            {comps.length > 1 && (
+              <CardAction className="flex flex-wrap gap-1">{comps.map((c, i) => <Button key={c.number} size="sm" variant={i === pick ? 'secondary' : 'ghost'} onClick={() => setPick(i)}>{c.name || c.number}</Button>)}</CardAction>
+            )}
+          </CardHeader>
+          <CardContent className="overflow-x-auto">
+            <Table>
+              <TableHeader><TableRow><TableHead>{t('name')}</TableHead><TableHead>{t('tier')}</TableHead><TableHead>{t('status')}</TableHead><TableHead className="text-right">{t('load')}</TableHead><TableHead className="text-right">RTT</TableHead></TableRow></TableHeader>
+              <TableBody>
+                {r.data.nodes.map(n => {
+                  const m = measure(n.id)
+                  return (
+                    <TableRow key={n.id} className={n.in_plan ? '' : 'text-muted-foreground'}>
+                      <TableCell><div className="flex min-w-0 flex-col"><span className="truncate font-medium">{n.name}</span>{n.region && <span className="text-xs text-muted-foreground">{n.region}</span>}</div></TableCell>
+                      <TableCell><Badge variant={n.in_plan ? 'secondary' : 'outline'}>{n.tier}</Badge>{!n.in_plan && <span className="ml-2 text-xs">{t('not_in_plan')}</span>}</TableCell>
+                      <TableCell><OnlineBadge online={n.online} /></TableCell>
+                      <TableCell className="text-right tabular-nums">{n.online ? `${n.load}%` : '—'}</TableCell>
+                      <TableCell className="text-right tabular-nums">{!m ? '—' : m.rtt_ms < 0 ? t('no_answer') : `${m.rtt_ms} ms${m.loss ? ` · ${t('loss')} ${m.loss}%` : ''}`}</TableCell>
+                    </TableRow>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
     </>
   )
 }

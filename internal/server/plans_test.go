@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"net"
 	"regexp"
 	"strconv"
@@ -366,7 +368,7 @@ func TestRelayNode(t *testing.T) {
 	// a call's relays go to the node (this server counting as full)
 	p.s.relay.localCap = 0
 	k := &Call{id: "test"}
-	x, y := p.s.relay.allocPair(k, true, true)
+	x, y := p.s.relay.allocPair(k, true, true, nil)
 	if x.node == nil || y.node == nil || x.peer != y {
 		t.Fatalf("not on the node: %+v %+v", x.node, y.node)
 	}
@@ -480,5 +482,98 @@ func TestLink(t *testing.T) {
 	}
 	if st, out := u.do("GET", "/api/account/link/ZZZZ-ZZZZ", nil, nil); st != 404 || errKey(out) != "err_link_gone" {
 		t.Fatalf("unknown code: %d %v", st, out)
+	}
+}
+
+// TestNodes: a plan's tiers keep a call's relays to those nodes; the UDP probe is answered (no bigger than it came,
+// the load in it); a host gets the node list for its account's plan and reports what it measured, which the user
+// page shows with the nodes
+func TestNodes(t *testing.T) {
+	if tierOf("") != "standard" || !tierIn("", nil) || tierIn("edge", []string{"standard"}) || !tierIn("edge", []string{"edge"}) {
+		t.Fatal("tiers")
+	}
+	if g := normTiers([]string{" Edge ", "edge", "STANDARD", "x/y"}); strings.Join(g, ",") != "edge,standard,xy" {
+		t.Fatalf("normTiers %v", g)
+	}
+	p := newPlat(t, func(c *Config) { c.LocalRelayCap = 10 })
+	AddAccount(p.dir, "admin", "", "adminpass1", true)
+	uid, _ := AddAccount(p.dir, "owner", "", "password1", false)
+	a := p.web()
+	a.login("admin", "adminpass1")
+	_, out := a.do("POST", "/api/admin/nodes", obj{"name": "edge-1", "region": "lab", "tier": "Edge"}, nil)
+	tok, nid := out["token"].(string), out["id"].(string)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go RunRelayNode(ctx, NodeConfig{Join: tok, Control: "ws://" + p.addr + "/node", Public: "127.0.0.1", Listen: "127.0.0.1:0",
+		UDP: []string{"127.0.0.1:0"}, UDPPort: 1, TCPPort: 1, NoTLS: true, Capacity: 10})
+	for deadline := time.Now().Add(5 * time.Second); p.s.relay.nodesOnline() == 0 && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if p.s.relay.pickNode([]string{"standard"}) != nil {
+		t.Fatal("a standard plan's call on an edge node")
+	}
+	if n := p.s.relay.pickNode([]string{"edge"}); n == nil || n.id != nid {
+		t.Fatal("an edge plan's call not on the edge node")
+	}
+	// the probe, on this server's UDP relay
+	uc, err := net.DialUDP("udp", nil, p.s.relay.socks[0].local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer uc.Close()
+	uc.Write([]byte("YCPROBE1abcdefgh"))
+	uc.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 64)
+	n, err := uc.Read(buf)
+	if err != nil || n != 16 || string(buf[:7]) != "YCPROBR" || string(buf[8:16]) != "abcdefgh" || buf[7] > 100 {
+		t.Fatalf("probe answer %d %q %v", n, buf[:n], err)
+	}
+	uc.Write([]byte("YCPROBE1abcdefghEXTRA")) // (another length: not a probe, no answer)
+	uc.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	if n, err := uc.Read(buf); err == nil {
+		t.Fatalf("answered a non-probe: %q", buf[:n])
+	}
+	// a host of the owner's: the list, a report, the user page
+	p.s.store.Do(func(st *State) bool {
+		st.Plans["0"] = &PlanRec{Level: 0, Name: "Free", Tiers: []string{"standard"}}
+		return true
+	})
+	id := npf.NewIdentity()
+	c := p.dial(id)
+	num := dataOf(p.enroll(c, enrollOpts{serial: "hw-n", hw: []string{"board", "disk", "mac"}}))["number"].(string)
+	p.login(c, num, nil)
+	rid := c.reqApp("account_login", obj{"login": "owner", "password": "password1", "sign_pub": npf.B64(id.SignPub[:]),
+		"key_sig": npf.B64(npf.Sign2(id.SignSK, "npf-client-key-v1", c.hash[:]))}, true)
+	if r := c.reply(rid, nil); r.Status != "ok" {
+		t.Fatalf("login %+v", r)
+	}
+	r := c.reply(c.reqApp("relay_nodes", obj{}, true), nil)
+	var lst struct{ Nodes []nodeView }
+	json.Unmarshal(r.Data, &lst)
+	found := map[string]nodeView{}
+	for _, v := range lst.Nodes {
+		found[v.ID] = v
+	}
+	if pv, ev := found["platform"], found[nid]; !pv.InPlan || pv.Probe == "" || ev.InPlan || !ev.Online || ev.Tier != "edge" || ev.Probe == "" {
+		t.Fatalf("relay_nodes %+v", lst.Nodes)
+	}
+	if r := c.reply(c.reqApp("probe_report", obj{"results": []obj{{"id": "platform", "rtt_ms": 12, "loss": 0}, {"id": nid, "rtt_ms": 99999, "loss": 300}}}, true), nil); r.Status != "ok" {
+		t.Fatalf("report %+v", r)
+	}
+	u := p.web()
+	u.login("owner", "password1")
+	st, out := u.do("GET", "/api/nodes", nil, nil)
+	comps, _ := out["computers"].([]any)
+	if st != 200 || len(comps) != 1 || !strings.Contains(fmt.Sprint(comps[0]), "rtt_ms:60000") || !strings.Contains(fmt.Sprint(comps[0]), "loss:100") {
+		t.Fatalf("/api/nodes: %d %v", st, out)
+	}
+	_ = uid
+	// the console moves the node to the standard tier: a free plan's calls may use it now
+	if st, _ := a.do("POST", "/api/admin/nodes/"+nid+"/edit", obj{"name": "edge-1", "region": "lab", "tier": "standard"}, nil); st != 200 {
+		t.Fatalf("edit %d", st)
+	}
+	p.s.relay.localCap = 0 // (this server full: the nodes the tiers allow)
+	if n := p.s.relay.pickNode([]string{"standard"}); n == nil {
+		t.Fatal("the node not chosen after its tier changed")
 	}
 }

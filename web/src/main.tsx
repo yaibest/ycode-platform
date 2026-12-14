@@ -18,8 +18,8 @@ import { Forgot, Landing, Login, NotFound, Reset, Signup, Verify } from '@/pages
 // the account's and the console's pages load when first opened (the charts are large)
 const appPage = (name: string) => lazy(() => import('@/pages/app').then(m => ({ default: (m as unknown as Record<string, ComponentType>)[name] })))
 const adminPage = (name: string) => lazy(() => import('@/pages/admin').then(m => ({ default: (m as unknown as Record<string, ComponentType>)[name] })))
-const [Overview, Computers, AddComputer, Shares, PlanPage, Security, SettingsPage, LinkPage] =
-  ['Overview', 'Computers', 'AddComputer', 'Shares', 'PlanPage', 'Security', 'SettingsPage', 'LinkPage'].map(appPage)
+const [Overview, Computers, AddComputer, Shares, PlanPage, Security, SettingsPage, LinkPage, NodesPage] =
+  ['Overview', 'Computers', 'AddComputer', 'Shares', 'PlanPage', 'Security', 'SettingsPage', 'LinkPage', 'NodesPage'].map(appPage)
 const [Dashboard, Devices, DeviceDetail, Accounts, AccountDetail, Plans, Subscriptions, Invites, Servers, Calls, RegistrationSettings, PlatformSettings, AuditPage] =
   ['Dashboard', 'Devices', 'DeviceDetail', 'Accounts', 'AccountDetail', 'Plans', 'Subscriptions', 'Invites', 'Servers', 'Calls', 'RegistrationSettings', 'PlatformSettings', 'AuditPage'].map(adminPage)
 const page = (C: ComponentType) => <Suspense fallback={<Skeleton className="h-64 w-full" />}><C /></Suspense>
@@ -66,6 +66,7 @@ function UserApp() {
       { to: '/app/computers', label: t('nav_computers'), icon: LaptopIcon },
       { to: '/app/add', label: t('nav_add'), icon: PlusCircleIcon, also: ['/app/link'] },
       { to: '/app/shares', label: t('nav_shares'), icon: ShareIcon },
+      { to: '/app/nodes', label: t('nav_nodes'), icon: ServerIcon },
     ] },
     { label: t('nav_g_account'), items: [
       { to: '/app/plan', label: t('nav_plan'), icon: CircleDollarSignIcon },
@@ -120,6 +121,7 @@ const router = createBrowserRouter([
       { path: 'add', element: page(AddComputer) },
       { path: 'link', element: page(LinkPage) },
       { path: 'shares', element: page(Shares) },
+      { path: 'nodes', element: page(NodesPage) },
       { path: 'plan', element: page(PlanPage) },
       { path: 'security', element: page(Security) },
       { path: 'settings', element: page(SettingsPage) },

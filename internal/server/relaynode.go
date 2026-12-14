@@ -54,6 +54,7 @@ type RelayNodeRec struct {
 	WS       string   `json:"ws,omitempty"`
 	Capacity int      `json:"capacity,omitempty"`
 	Version  string   `json:"version,omitempty"`
+	Tier     string   `json:"tier,omitempty"` // "" standard (nodes.go: a plan includes tiers)
 }
 
 // ---- tokens, keys, sealing ----
@@ -107,6 +108,7 @@ func unseal(key [32]byte, b []byte, v any) error {
 
 type nodeConn struct {
 	id, name, region string
+	tier             string // nodes.go
 	key              [32]byte
 	udp              []string
 	ws               string
@@ -162,17 +164,19 @@ func (n *nodeConn) writer() {
 
 // pickNode: the relay node to put a new call on, nil for this server: the one with the most room, this server
 // counting as a node of localCap (0: always a node when there is one)
-func (r *Relay) pickNode() *nodeConn {
+func (r *Relay) pickNode(tiers []string) *nodeConn {
 	r.mu.Lock()
 	var cands []*nodeConn
 	for _, n := range r.nodes {
-		cands = append(cands, n)
+		if tierIn(n.tier, tiers) {
+			cands = append(cands, n)
+		}
 	}
 	local := len(r.byHint)
 	r.mu.Unlock()
 	var best *nodeConn
 	bestLoad := 2.0
-	if r.localCap > 0 {
+	if r.localCap > 0 && tierIn(tierStandard, tiers) {
 		bestLoad = float64(local) / float64(r.localCap)
 	}
 	for _, n := range cands {
@@ -302,7 +306,7 @@ func (r *Relay) serveNode(rw http.ResponseWriter, req *http.Request) {
 		s.logf("relay node %q from %s: refused", h.ID, remoteIP(req))
 		return
 	}
-	n := &nodeConn{id: rec.ID, name: rec.Name, region: rec.Region, key: key, udp: limitStrs(h.UDP, 4), ws: clip(h.WS, 200),
+	n := &nodeConn{id: rec.ID, name: rec.Name, region: rec.Region, tier: rec.Tier, key: key, udp: limitStrs(h.UDP, 4), ws: clip(h.WS, 200),
 		capacity: h.Capacity, version: clip(h.Version, 40), conn: ws, out: make(chan []byte, nodeSendQ), done: make(chan struct{}),
 		lastStats: time.Now(), since: time.Now()}
 	if n.capacity <= 0 {
@@ -406,7 +410,9 @@ type nodeRow struct {
 func (w *web) nodeRoutes(h func(string, func(*req))) {
 	h("GET /api/admin/nodes", w.admin(w.adminNodes))
 	h("POST /api/admin/nodes", w.admin(w.adminNodeNew))
+	h("POST /api/admin/nodes/{id}/edit", w.admin(w.adminNodeEdit))
 	h("POST /api/admin/nodes/{id}/{op}", w.admin(w.adminNodeOp))
+	h("GET /api/nodes", w.user(w.userNodes))
 }
 
 func (w *web) adminNodes(q *req) {
@@ -439,7 +445,7 @@ func (w *web) adminNodes(q *req) {
 }
 
 func (w *web) adminNodeNew(q *req) {
-	var d struct{ Name, Region string }
+	var d struct{ Name, Region, Tier string }
 	if !q.body(&d) {
 		return
 	}
@@ -457,7 +463,7 @@ func (w *web) adminNodeNew(q *req) {
 	token := id + "." + secret
 	key := nodeKey(secret)
 	w.s.store.Do(func(st *State) bool {
-		st.RelayNodes[id] = &RelayNodeRec{ID: id, Name: d.Name, Region: d.Region, Hash: hashToken(token), Key: npf.B64(key[:]), Created: nowS()}
+		st.RelayNodes[id] = &RelayNodeRec{ID: id, Name: d.Name, Region: d.Region, Tier: normTier(d.Tier), Hash: hashToken(token), Key: npf.B64(key[:]), Created: nowS()}
 		return true
 	})
 	w.did(q, "node_new", id)
@@ -570,7 +576,7 @@ func RunRelayNode(ctx context.Context, cfg NodeConfig) error {
 		cfg.Capacity = nodeCapDef
 	}
 	host := &nodeHost{cfg: cfg, log: cfg.Log}
-	r := &Relay{host: host, byHint: map[[3]byte]*Alloc{}, toBill: map[string]int64{}, nodes: map[string]*nodeConn{}, remote: map[[8]byte]*Alloc{}}
+	r := &Relay{host: host, byHint: map[[3]byte]*Alloc{}, toBill: map[string]int64{}, nodes: map[string]*nodeConn{}, remote: map[[8]byte]*Alloc{}, probeCap: cfg.Capacity}
 	npf.Random(r.secret[:])
 	for _, a := range cfg.UDP {
 		if err := r.listenUDP(a); err != nil {

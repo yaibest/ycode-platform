@@ -195,7 +195,7 @@ func (s *Server) onCall(c *Conn, m *Msg) {
 		return
 	}
 	if terms.allow {
-		k.alloc[0], k.alloc[1] = s.relay.allocPair(k, k.a.natUDP, k.b.natUDP)
+		k.alloc[0], k.alloc[1] = s.relay.allocPair(k, k.a.natUDP, k.b.natUDP, terms.tiers)
 		s.relay.setTerms(terms, k.alloc[0], k.alloc[1])
 		k.rec.Relays = append(k.rec.Relays, k.alloc[0].mode+"/"+k.alloc[1].mode)
 		if k.alloc[0] != nil && k.alloc[0].node != nil {

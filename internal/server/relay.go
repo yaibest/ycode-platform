@@ -135,11 +135,14 @@ type Relay struct {
 	nodes    map[string]*nodeConn
 	remote   map[[8]byte]*Alloc
 	localCap int
+
+	probes   probeLimit // nodes.go: the probes' rate by source address
+	probeCap int        // the load a probe answers with is of this many sessions
 }
 
 func newRelay(s *Server) *Relay {
 	r := &Relay{host: s, byHint: map[[3]byte]*Alloc{}, toBill: map[string]int64{}, nodes: map[string]*nodeConn{},
-		remote: map[[8]byte]*Alloc{}, localCap: s.cfg.LocalRelayCap}
+		remote: map[[8]byte]*Alloc{}, localCap: s.cfg.LocalRelayCap, probeCap: s.cfg.LocalRelayCap}
 	npf.Random(r.secret[:])
 	return r
 }
@@ -189,6 +192,9 @@ func (r *Relay) readUDP(us *udpSock) {
 		f := &udpFrom{addr: ua, sock: us}
 		if cm != nil && cm.Dst != nil {
 			f.dst = cm.Dst
+		}
+		if r.probe(f, buf[:n]) {
+			continue
 		}
 		r.input(f, append([]byte{}, buf[:n]...))
 	}
@@ -242,8 +248,8 @@ func (r *Relay) alloc(k *Call, side int, udp bool) *Alloc {
 }
 
 // allocPair: both sides of a call, on this relay or on the relay node with the most room (both on the same one)
-func (r *Relay) allocPair(k *Call, udpA, udpB bool) (*Alloc, *Alloc) {
-	if n := r.pickNode(); n != nil {
+func (r *Relay) allocPair(k *Call, udpA, udpB bool, tiers []string) (*Alloc, *Alloc) {
+	if n := r.pickNode(tiers); n != nil {
 		a, b := r.remoteAlloc(n, k, 0, udpA), r.remoteAlloc(n, k, 1, udpB)
 		r.mu.Lock()
 		a.peer, b.peer = b, a

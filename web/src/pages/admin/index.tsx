@@ -485,6 +485,7 @@ function PlanDialog({ plan, onDone, trigger }: { plan?: Plan; onDone: () => void
               <Field><FieldLabel htmlFor="pl-kbps">{t('speed_kbps')}</FieldLabel><Input id="pl-kbps" type="number" min={0} value={p.relay_kbps} onChange={e => setP({ ...p, relay_kbps: Number(e.target.value) })} /><FieldDescription>{t('zero_unlimited')}</FieldDescription></Field>
               <Field><FieldLabel htmlFor="pl-hosts">{t('max_hosts')}</FieldLabel><Input id="pl-hosts" type="number" min={0} value={p.max_hosts} onChange={e => setP({ ...p, max_hosts: Number(e.target.value) })} /><FieldDescription>{t('zero_unlimited')}</FieldDescription></Field>
             </div>
+            <Field><FieldLabel htmlFor="pl-tiers">{t('tiers')}</FieldLabel><Input id="pl-tiers" value={(p.tiers ?? []).join(', ')} onChange={e => setP({ ...p, tiers: e.target.value.split(',').map(x => x.trim()).filter(Boolean) })} placeholder="standard, premium" /><FieldDescription>{t('tiers_p')}</FieldDescription></Field>
             {p.level > 0 && (
               <FieldSet>
                 <FieldLegend variant="label">{t('prices')}</FieldLegend>
@@ -537,7 +538,7 @@ export function Plans() {
               </CardHeader>
               <CardContent>
                 <Kv rows={[[t('monthly'), p.monthly_bytes ? bytes(p.monthly_bytes) : t('unlimited')], [t('speed'), p.relay_kbps ? kbps(p.relay_kbps) : t('unlimited')],
-                  [t('max_hosts'), p.max_hosts || t('unlimited')], [t('prices'), (p.prices ?? []).length ? (p.prices ?? []).map(x => `${x.months}${t('months_short')} ${new Intl.NumberFormat(lang === 'zh' ? 'zh-CN' : 'en-US', { style: 'currency', currency: x.currency }).format(x.amount / 100)}`).join(' · ') : t('free')]]} />
+                  [t('max_hosts'), p.max_hosts || t('unlimited')], [t('tiers'), (p.tiers ?? []).length ? (p.tiers ?? []).join(', ') : t('all_tiers')], [t('prices'), (p.prices ?? []).length ? (p.prices ?? []).map(x => `${x.months}${t('months_short')} ${new Intl.NumberFormat(lang === 'zh' ? 'zh-CN' : 'en-US', { style: 'currency', currency: x.currency }).format(x.amount / 100)}`).join(' · ') : t('free')]]} />
               </CardContent>
               <CardFooter className="mt-auto gap-2">
                 <PlanDialog plan={p} onDone={refresh} trigger={<Button variant="outline" size="sm">{t('edit')}</Button>} />
@@ -635,7 +636,7 @@ export function Servers() {
   const qc = useQueryClient()
   const act = useActionToast()
   const [open, setOpen] = useState(false)
-  const [f, setF] = useState({ name: '', region: '' })
+  const [f, setF] = useState({ name: '', region: '', tier: '' })
   type Made = { token: string; command: string; linux: string; docker: string }
   const [made, setMade] = useState<Made | null>(null)
   const r = useQuery({ queryKey: ['nodes'], queryFn: () => get<{ nodes: RelayNode[]; local: { allocs: number; udp: string[] | null; ws: string; capacity: number }; control: string }>('/admin/nodes'), refetchInterval: 10_000 })
@@ -648,7 +649,7 @@ export function Servers() {
   return (
     <>
       <PageHeader eyebrow={t('nav_console')} title={t('servers')} description={t('servers_p')}>
-        <Dialog open={open} onOpenChange={v => { setOpen(v); if (!v) { setMade(null); setF({ name: '', region: '' }) } }}>
+        <Dialog open={open} onOpenChange={v => { setOpen(v); if (!v) { setMade(null); setF({ name: '', region: '', tier: '' }) } }}>
           <DialogTrigger asChild><Button><PlusIcon data-icon="inline-start" />{t('add_node')}</Button></DialogTrigger>
           <DialogContent className="sm:max-w-lg">
             {made ? (
@@ -668,6 +669,7 @@ export function Servers() {
                 <FieldGroup>
                   <Field><FieldLabel htmlFor="nd-name">{t('name')}</FieldLabel><Input id="nd-name" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} required maxLength={60} placeholder="edge-tokyo-1" /></Field>
                   <Field><FieldLabel htmlFor="nd-region">{t('region')}</FieldLabel><Input id="nd-region" value={f.region} onChange={e => setF({ ...f, region: e.target.value })} maxLength={40} placeholder="ap-northeast" /></Field>
+                  <Field><FieldLabel htmlFor="nd-tier">{t('tier')}</FieldLabel><Input id="nd-tier" value={f.tier} onChange={e => setF({ ...f, tier: e.target.value })} maxLength={20} placeholder="standard" /><FieldDescription>{t('tier_p')}</FieldDescription></Field>
                 </FieldGroup>
                 <DialogFooter><Button type="submit">{t('create')}</Button></DialogFooter>
               </form>
@@ -691,7 +693,7 @@ export function Servers() {
             <Card key={n.id}>
               <CardHeader>
                 <CardTitle className="flex items-center gap-2"><ServerIcon className="size-4" />{n.name}</CardTitle>
-                <CardDescription className="font-mono text-xs">{n.id}{n.region ? ` · ${n.region}` : ''}</CardDescription>
+                <CardDescription className="flex flex-wrap items-center gap-1.5 font-mono text-xs">{n.id}{n.region ? ` · ${n.region}` : ''}<Badge variant="outline">{n.tier || 'standard'}</Badge></CardDescription>
                 <CardAction className="flex items-center gap-1.5">{n.disabled && <Badge variant="destructive">{t('disabled')}</Badge>}<OnlineBadge online={n.online} /></CardAction>
               </CardHeader>
               <CardContent className="flex flex-col gap-4">
@@ -703,6 +705,7 @@ export function Servers() {
               <CardFooter className="mt-auto gap-2">
                 {n.disabled ? <Button variant="outline" size="sm" onClick={async () => { await act(() => post(`/admin/nodes/${n.id}/enable`)); refresh() }}>{t('enable')}</Button>
                   : <Button variant="outline" size="sm" onClick={async () => { await act(() => post(`/admin/nodes/${n.id}/disable`)); refresh() }}>{t('disable')}</Button>}
+                <NodeEdit node={n} onDone={refresh} />
                 <Confirm title={t('delete_node_t')} description={t('delete_node_p')} action={t('delete')} onConfirm={async () => { await act(() => post(`/admin/nodes/${n.id}/delete`)); refresh() }}
                   trigger={<Button variant="ghost" size="sm">{t('delete')}</Button>} />
               </CardFooter>
@@ -902,5 +905,32 @@ export function PlatformSettings() {
         <CardContent><Kv rows={[[t('share_owner'), s.share_needs_owner ? t('yes') : t('no')], [t('relay_owner'), s.relay_needs_owner ? t('yes') : t('no')]]} /></CardContent>
       </Card>
     </>
+  )
+}
+
+function NodeEdit({ node, onDone }: { node: RelayNode; onDone: () => void }) {
+  const { t } = useI18n()
+  const act = useActionToast()
+  const [open, setOpen] = useState(false)
+  const [f, setF] = useState({ name: node.name, region: node.region ?? '', tier: node.tier ?? '' })
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    if (await act(() => post(`/admin/nodes/${node.id}/edit`, f), t('ok_saved'))) { setOpen(false); onDone() }
+  }
+  return (
+    <Dialog open={open} onOpenChange={v => { setOpen(v); if (v) setF({ name: node.name, region: node.region ?? '', tier: node.tier ?? '' }) }}>
+      <DialogTrigger asChild><Button variant="outline" size="sm">{t('edit')}</Button></DialogTrigger>
+      <DialogContent className="sm:max-w-md">
+        <form onSubmit={save} className="flex flex-col gap-4">
+          <DialogHeader><DialogTitle>{t('edit_node')}</DialogTitle><DialogDescription>{t('edit_node_p')}</DialogDescription></DialogHeader>
+          <FieldGroup>
+            <Field><FieldLabel htmlFor="ne-name">{t('name')}</FieldLabel><Input id="ne-name" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} maxLength={60} required /></Field>
+            <Field><FieldLabel htmlFor="ne-region">{t('region')}</FieldLabel><Input id="ne-region" value={f.region} onChange={e => setF({ ...f, region: e.target.value })} maxLength={40} /></Field>
+            <Field><FieldLabel htmlFor="ne-tier">{t('tier')}</FieldLabel><Input id="ne-tier" value={f.tier} onChange={e => setF({ ...f, tier: e.target.value })} maxLength={20} placeholder="standard" /><FieldDescription>{t('tier_p')}</FieldDescription></Field>
+          </FieldGroup>
+          <DialogFooter><Button type="submit">{t('save')}</Button></DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }

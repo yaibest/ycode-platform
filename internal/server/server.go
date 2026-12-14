@@ -63,15 +63,16 @@ type Server struct {
 	relayDay   string // the day (UTC, 2006-01-02) relayedDay counts (mu)
 	relayedDay int64  // bytes relayed that day by calls that ended (mu)
 
-	relay *Relay
-	lim   *limits
-	web   *web
-	quota *quotas
-	pow   *powState
-	links *links // adding a computer by the browser (links.go)
-	http  *http.Server
-	ln    net.Listener
-	done  chan struct{}
+	relay  *Relay
+	probes probeStore // nodes.go: what each host measured
+	lim    *limits
+	web    *web
+	quota  *quotas
+	pow    *powState
+	links  *links // adding a computer by the browser (links.go)
+	http   *http.Server
+	ln     net.Listener
+	done   chan struct{}
 }
 
 func New(cfg Config) (*Server, error) {

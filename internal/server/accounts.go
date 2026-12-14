@@ -464,6 +464,10 @@ func (s *Server) onApp(c *Conn, m *Msg) {
 		s.onAccountLogout(c, m)
 	case "share_resolve":
 		s.onShareResolve(c, m)
+	case "relay_nodes":
+		s.onRelayNodes(c, m)
+	case "probe_report":
+		s.onProbeReport(c, m)
 	case "auth_providers":
 		c.reply(m, obj{"providers": []string{}})
 	case "device_list":
