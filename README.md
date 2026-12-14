@@ -77,7 +77,7 @@ with the UDP relay at `platform.example.com:3478`, then serves:
 
 | Port | What |
 |---|---|
-| TCP 443 (`--listen`) | WSS: signaling at `/sig` (Noise XK inside), the WS relay at `/relay`; the web pages and their API (`/`, `/admin`, `/api`); `/install.sh` and `/install/` for relay servers |
+| TCP 443 (`--listen`) | WSS: signaling at `/sig` (Noise XK inside), the WS relay at `/relay`; the web pages and their API (`/`, `/admin`, `/api`); `/install.sh` and `/install/` for relay servers; `/.well-known/ycode-platform.json`: the platform's config, which a ycode client fetches when given only this address (`ycode remote platform set plat.example.com`: it shows the name and the fingerprint, and warns when an address it knew gives another root) |
 | UDP 3478 (`--udp`, default `:<udp-port>`) | the UDP relay |
 
 Then give ycode the platform config (the same file on the host and on the device):

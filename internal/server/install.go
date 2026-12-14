@@ -85,6 +85,17 @@ func installRoutes(s *Server, mux *http.ServeMux) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		http.ServeFile(w, r, path)
 	})
+	// the platform's config by its address (ycode's "set the platform by its address"): what the link carries, as
+	// JSON. YCode shows its name and its root key's fingerprint before taking it (the root is what it then trusts)
+	mux.HandleFunc("GET /.well-known/ycode-platform.json", func(w http.ResponseWriter, r *http.Request) {
+		c, err := s.keys.Config()
+		if err != nil {
+			http.Error(w, "no config", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-cache")
+		jsonOut(w, http.StatusOK, c)
+	})
 	mux.HandleFunc("GET /api/whoami", func(w http.ResponseWriter, r *http.Request) {
 		jsonOut(w, http.StatusOK, obj{"ip": remoteIP(r)})
 	})

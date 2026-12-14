@@ -26,6 +26,9 @@ func TestInstall(t *testing.T) {
 	if st, body := get("/install.sh"); st != 200 || !strings.Contains(body, "PLATFORM_BASE='http://127.0.0.1:1'") {
 		t.Fatalf("install.sh: %d %q", st, body[:min(len(body), 200)])
 	}
+	if st, body := get("/.well-known/ycode-platform.json"); st != 200 || !strings.Contains(body, `"format":"ycode-platform/1"`) || !strings.Contains(body, `"roots":[`) {
+		t.Fatalf("config by address: %d %.200s", st, body)
+	}
 	if st, body := get("/api/whoami"); st != 200 || !strings.Contains(body, `"ip":"127.0.0.1"`) {
 		t.Fatalf("whoami: %d %s", st, body)
 	}
