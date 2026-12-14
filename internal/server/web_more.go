@@ -416,8 +416,9 @@ func (w *web) adminSubLog(q *req) {
 		ByLogin string `json:"by_login"`
 	}
 	rows := []row{}
+	f := strings.ToLower(strings.TrimSpace(q.r.URL.Query().Get("q")))
 	w.s.store.Do(func(st *State) bool {
-		for i := len(st.SubLog) - 1; i >= 0 && len(rows) < 500; i-- {
+		for i := len(st.SubLog) - 1; i >= 0; i-- { // (the log keeps subLogMax: plans.go)
 			r := row{SubRec: st.SubLog[i]}
 			if a := st.Accounts[r.Acct]; a != nil {
 				r.Login = a.Login
@@ -425,11 +426,14 @@ func (w *web) adminSubLog(q *req) {
 			if a := st.Accounts[r.By]; a != nil {
 				r.ByLogin = a.Login
 			}
+			if f != "" && !strings.Contains(strings.ToLower(r.Login+" "+r.Note+" "+r.Source), f) {
+				continue
+			}
 			rows = append(rows, r)
 		}
 		return false
 	})
-	q.ok(obj{"rows": rows})
+	q.ok(paged(q, rows, nil))
 }
 
 // ---- claim codes ----

@@ -68,6 +68,7 @@ func (w *web) routes(mux *http.ServeMux) {
 	h("GET /api/invite", w.inviteCheck)
 	h("POST /api/signup", w.signup)
 	h("GET /api/account", w.user(w.account))
+	h("GET /api/account/list/{kind}", w.user(w.accountList))
 	h("POST /api/account/devices/{num}/rename", w.user(w.deviceRename))
 	h("POST /api/account/devices/{num}/remove", w.user(w.deviceRemove))
 	h("POST /api/account/shares/{loc}/delete", w.user(w.shareDelete))

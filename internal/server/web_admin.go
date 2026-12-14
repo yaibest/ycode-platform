@@ -442,7 +442,7 @@ func (w *web) adminInvites(q *req) {
 		return false
 	})
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Created > rows[j].Created })
-	q.ok(obj{"rows": rows, "signup": w.signupMode()})
+	q.ok(paged(q, rows, obj{"signup": w.signupMode()}))
 }
 
 func (w *web) adminInviteNew(q *req) {

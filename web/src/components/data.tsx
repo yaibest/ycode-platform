@@ -17,10 +17,11 @@ import { EmptyState, useErrText } from '@/components/common'
 
 // The pieces every list and form is made of (docs/web.md): the pager, the table, the drawer, and small cells.
 
-/** a time as "3 min ago", the exact one on hover */
+/** a past time as "3 min ago", the exact one on hover; a time to come (an expiry) as its date */
 export function TimeText({ at }: { at?: number }) {
   const { t } = useI18n()
   if (!at) return <span className="text-muted-foreground">—</span>
+  if (at > Date.now() / 1000 + 60) return <span className="whitespace-nowrap">{date(at)}</span>
   return (
     <Tooltip>
       <TooltipTrigger asChild><span className="whitespace-nowrap">{ago(at, t)}</span></TooltipTrigger>

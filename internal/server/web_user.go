@@ -312,9 +312,51 @@ func (w *web) mine(acct, current string) ([]devRow, []termRow, []sessRow) {
 	return devs, terms, sess
 }
 
+// accountSummaryMax: the devices, terminals and sessions GET /api/account carries at most (the overview; the whole
+// lists page by page: GET /api/account/list/{kind})
+const accountSummaryMax = 50
+
 func (w *web) account(q *req) {
 	devs, terms, sess := w.mine(q.acct.ID, q.sessID)
-	q.ok(obj{"devices": devs, "terminals": terms, "sessions": sess, "plan": w.s.planData(q.acct.ID)})
+	online, shares := 0, 0
+	for _, d := range devs {
+		if d.Online {
+			online++
+		}
+		shares += len(d.Shares)
+	}
+	counts := obj{"devices": len(devs), "online": online, "shares": shares, "terminals": len(terms), "sessions": len(sess)}
+	q.ok(obj{"devices": devs[:min(len(devs), accountSummaryMax)], "terminals": terms[:min(len(terms), accountSummaryMax)],
+		"sessions": sess[:min(len(sess), accountSummaryMax)], "counts": counts, "plan": w.s.planData(q.acct.ID)})
+}
+
+// GET /api/account/list/{kind}: the account's computers (devices), their share codes (shares), where it is logged in
+// (terminals) and its web sessions (sessions), paged (docs/web.md)
+func (w *web) accountList(q *req) {
+	devs, terms, sess := w.mine(q.acct.ID, q.sessID)
+	switch q.r.PathValue("kind") {
+	case "devices":
+		q.ok(paged(q, devs, nil))
+	case "shares":
+		type row struct {
+			shareRow
+			Number uint64 `json:"number"`
+			Name   string `json:"name"`
+		}
+		rows := []row{}
+		for _, d := range devs {
+			for _, s := range d.Shares {
+				rows = append(rows, row{shareRow: s, Number: d.Number, Name: map[bool]string{true: d.Name, false: d.Host}[d.Name != ""]})
+			}
+		}
+		q.ok(paged(q, rows, nil))
+	case "terminals":
+		q.ok(paged(q, terms, nil))
+	case "sessions":
+		q.ok(paged(q, sess, nil))
+	default:
+		q.fail(http.StatusNotFound, "err_not_found")
+	}
 }
 
 func pathNum(q *req, k string) uint64 { n, _ := strconv.ParseUint(q.r.PathValue(k), 10, 64); return n }

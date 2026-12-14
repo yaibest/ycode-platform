@@ -288,3 +288,27 @@ func TestPaged(t *testing.T) {
 }
 
 func httptestReq(qs string) *http.Request { r, _ := http.NewRequest("GET", "/x?"+qs, nil); return r }
+
+// TestAccountLists: the account's lists page by page; /api/account carries the counts (and the lists capped)
+func TestAccountLists(t *testing.T) {
+	p := newPlat(t, nil)
+	AddAccount(p.dir, "user", "", "userpass1", false)
+	u := p.web()
+	u.login("user", "userpass1")
+	u2 := p.web()
+	u2.login("user", "userpass1")
+	_, o := u.do("GET", "/api/account/list/sessions", nil, nil)
+	if o["total"] != float64(2) || o["pages"] != float64(1) {
+		t.Fatalf("sessions: %v", o)
+	}
+	if _, o := u.do("GET", "/api/account/list/devices?n=50", nil, nil); o["total"] != float64(0) || o["size"] != float64(50) {
+		t.Fatalf("devices: %v", o)
+	}
+	if st, _ := u.do("GET", "/api/account/list/nope", nil, nil); st != 404 {
+		t.Fatalf("an unknown list: %d", st)
+	}
+	_, o = u.do("GET", "/api/account", nil, nil)
+	if c, _ := o["counts"].(map[string]any); c == nil || c["sessions"] != float64(2) || c["devices"] != float64(0) {
+		t.Fatalf("counts: %v", o["counts"])
+	}
+}

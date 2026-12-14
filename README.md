@@ -208,6 +208,10 @@ platform keeps the signaling; calls' relay allocations go to the least loaded
 node online (its own relay first, up to `--relay-capacity`), nodes report
 their load every 5 s, and quotas and speeds are applied on the node.
 
+The pages follow `docs/web.md`: every list that can grow is paged on the
+server (`?p=`, `?n=` 20/50/100, `?q=`, `?sort=`; the answer carries the total),
+its state in the address; new and edit forms open in a drawer.
+
 `pnpm -C web dev` serves the app with `/api` proxied to a running platform
 (`PLATFORM=https://127.0.0.1:8443`).
 

@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { useMutation, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+import { useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from 'react-router'
 import {
   ActivityIcon, BanIcon, CircleDollarSignIcon, CrownIcon, GaugeIcon, HourglassIcon, MailIcon, MonitorIcon, MoreHorizontalIcon,
@@ -19,7 +19,6 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel, FieldSeparator, FieldSet, FieldLegend } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
@@ -195,31 +194,26 @@ function NewAccount() {
   const { t } = useI18n()
   const nav = useNavigate()
   const act = useActionToast()
-  const [open, setOpen] = useState(false)
   const [f, setF] = useState({ login: '', name: '', email: '', password: '', admin: false })
-  const save = async (e: FormEvent) => {
-    e.preventDefault()
+  const [open, setOpen] = useState(false)
+  const save = async () => {
     let id = ''
-    if (await act(async () => { id = (await post<{ id: string }>('/admin/accounts', f)).id }, t('ok_created'))) { setOpen(false); nav(`/admin/accounts/${id}`) }
+    const ok = await act(async () => { id = (await post<{ id: string }>('/admin/accounts', f)).id }, t('ok_created'))
+    if (ok) nav(`/admin/accounts/${id}`)
+    return ok
   }
   const set = (k: 'login' | 'name' | 'email' | 'password') => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value })
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild><Button><PlusIcon data-icon="inline-start" />{t('new_account')}</Button></DialogTrigger>
-      <DialogContent className="sm:max-w-md">
-        <form onSubmit={save} className="flex flex-col gap-4">
-          <DialogHeader><DialogTitle>{t('new_account')}</DialogTitle><DialogDescription>{t('new_account_p')}</DialogDescription></DialogHeader>
-          <FieldGroup>
-            <Field><FieldLabel htmlFor="na-login">{t('f_login')}</FieldLabel><Input id="na-login" value={f.login} onChange={set('login')} required minLength={3} maxLength={64} /></Field>
-            <Field><FieldLabel htmlFor="na-name">{t('f_name')}</FieldLabel><Input id="na-name" value={f.name} onChange={set('name')} maxLength={64} /></Field>
-            <Field><FieldLabel htmlFor="na-email">{t('f_email_opt')}</FieldLabel><Input id="na-email" type="email" value={f.email} onChange={set('email')} maxLength={128} /></Field>
-            <Field><FieldLabel htmlFor="na-pw">{t('f_password')}</FieldLabel><Input id="na-pw" type="password" value={f.password} onChange={set('password')} required minLength={8} autoComplete="new-password" /></Field>
-            <Field orientation="horizontal"><Checkbox id="na-admin" checked={f.admin} onCheckedChange={v => setF({ ...f, admin: v === true })} /><FieldLabel htmlFor="na-admin">{t('can_console')}</FieldLabel></Field>
-          </FieldGroup>
-          <DialogFooter><Button type="submit">{t('create')}</Button></DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+    <FormDrawer trigger={<Button><PlusIcon data-icon="inline-start" />{t('new_account')}</Button>} open={open} onOpenChange={v => { setOpen(v); if (v) setF({ login: '', name: '', email: '', password: '', admin: false }) }}
+      title={t('new_account')} description={t('new_account_p')} submit={t('create')} onSubmit={save}>
+      <FieldGroup>
+        <Field><FieldLabel htmlFor="na-login">{t('f_login')}</FieldLabel><Input id="na-login" value={f.login} onChange={set('login')} required minLength={3} maxLength={64} /></Field>
+        <Field><FieldLabel htmlFor="na-name">{t('f_name')}</FieldLabel><Input id="na-name" value={f.name} onChange={set('name')} maxLength={64} /></Field>
+        <Field><FieldLabel htmlFor="na-email">{t('f_email_opt')}</FieldLabel><Input id="na-email" type="email" value={f.email} onChange={set('email')} maxLength={128} /></Field>
+        <Field><FieldLabel htmlFor="na-pw">{t('f_password')}</FieldLabel><Input id="na-pw" type="password" value={f.password} onChange={set('password')} required minLength={8} autoComplete="new-password" /></Field>
+        <Field orientation="horizontal"><Checkbox id="na-admin" checked={f.admin} onCheckedChange={v => setF({ ...f, admin: v === true })} /><FieldLabel htmlFor="na-admin">{t('can_console')}</FieldLabel></Field>
+      </FieldGroup>
+    </FormDrawer>
   )
 }
 
@@ -648,27 +642,25 @@ export function Plans() {
 
 export function Subscriptions() {
   const { t } = useI18n()
-  const r = useQuery({ queryKey: ['sublog'], queryFn: () => get<{ rows: SubRec[] }>('/admin/subscriptions') })
+  const l = useList('/admin/subscriptions', 'sublog')
+  const r = useQuery({ queryKey: l.key, queryFn: () => get<Page<SubRec>>(l.url), placeholderData: keepPreviousData })
   return (
     <>
       <PageHeader eyebrow={t('nav_console')} title={t('subscriptions')} description={t('subscriptions_p')} />
-      <ErrorAlert error={r.error} />
+      <Search value={l.q} onSearch={l.setQ} placeholder={t('subs_search')} />
       <Card>
         <CardContent>
-          {r.isPending ? <RowsSkeleton /> : !r.data?.rows.length ? <EmptyState icon={CircleDollarSignIcon} title={t('no_subs')} /> : (
-            <Table>
-              <TableHeader><TableRow><TableHead>{t('when')}</TableHead><TableHead>{t('account')}</TableHead><TableHead>{t('level')}</TableHead><TableHead>{t('until_col')}</TableHead><TableHead>{t('source')}</TableHead><TableHead>{t('by')}</TableHead></TableRow></TableHeader>
-              <TableBody>{r.data.rows.map((s, i) => (
-                <TableRow key={i}>
-                  <TableCell>{date(s.at)}</TableCell>
-                  <TableCell><Link className="text-brand hover:underline" to={`/admin/accounts/${s.account}`}>{s.login || s.account}</Link></TableCell>
-                  <TableCell>{s.level}</TableCell><TableCell>{s.until ? day(s.until) : '—'}</TableCell>
-                  <TableCell><Badge variant="outline">{t(`src_${s.source}`)}</Badge>{s.note && <div className="pt-1 text-xs text-muted-foreground">{s.note}</div>}</TableCell>
-                  <TableCell>{s.by_login || '—'}</TableCell>
-                </TableRow>
-              ))}</TableBody>
-            </Table>
-          )}
+          <DataTable l={l} rows={r.data?.rows} loading={r.isFetching && !r.data} error={r.error} retry={() => r.refetch()} rowKey={s => `${s.at}-${s.account}-${s.level}`}
+            empty={{ icon: CircleDollarSignIcon, title: t('no_subs') }}
+            columns={[
+              { key: 'at', header: t('when'), cell: s => <TimeText at={s.at} /> },
+              { key: 'account', header: t('account'), cell: s => <Link className="text-brand hover:underline" to={`/admin/accounts/${s.account}`}>{s.login || s.account}</Link> },
+              { key: 'level', header: t('level'), align: 'right', mono: true, cell: s => s.level },
+              { key: 'until', header: t('until_col'), cell: s => s.until ? day(s.until) : '—' },
+              { key: 'source', header: t('source'), cell: s => <><Badge variant="outline">{t(`src_${s.source}`)}</Badge>{s.note && <Trunc text={s.note} className="pt-1 text-xs text-muted-foreground" />}</> },
+              { key: 'by', header: t('by'), cell: s => s.by_login || '—' },
+            ]} />
+          {r.data && r.data.total > 0 && <Pager l={l} total={r.data.total} pages={r.data.pages} />}
         </CardContent>
       </Card>
     </>
@@ -682,40 +674,46 @@ export function Invites() {
   const qc = useQueryClient()
   const act = useActionToast()
   const [f, setF] = useState({ uses: 1, days: 7, note: '' })
+  const [open, setOpen] = useState(false)
   const [link, setLink] = useState('')
-  const r = useQuery({ queryKey: ['invites'], queryFn: () => get<{ rows: Invite[]; signup: string }>('/admin/invites') })
-  const make = useMutation({ mutationFn: () => post<{ link: string }>('/admin/invites', f), onSuccess: res => { setLink(res.link); qc.invalidateQueries({ queryKey: ['invites'] }) } })
+  const l = useList('/admin/invites', 'invites')
+  const r = useQuery({ queryKey: l.key, queryFn: () => get<Page<Invite> & { signup: string }>(l.url), placeholderData: keepPreviousData })
+  const make = async () => {
+    let res = ''
+    const ok = await act(async () => { res = (await post<{ link: string }>('/admin/invites', f)).link }, t('ok_created'))
+    if (ok) { setLink(res); qc.invalidateQueries({ queryKey: ['invites'] }) }
+    return ok
+  }
   return (
     <>
-      <PageHeader eyebrow={t('nav_console')} title={t('invites')} description={t('invites_p')}>{r.data && <Badge variant="secondary">{t(`signup_${r.data.signup}`)}</Badge>}</PageHeader>
-      {link && <Alert><AlertTitle>{t('invite_link')}</AlertTitle><AlertDescription className="w-full"><CopyField value={link} className="mt-2" /></AlertDescription></Alert>}
-      <Card>
-        <CardHeader><CardTitle>{t('new_invite')}</CardTitle></CardHeader>
-        <CardContent>
-          <form className="grid items-end gap-4 md:grid-cols-[120px_160px_1fr_auto]" onSubmit={e => { e.preventDefault(); make.mutate() }}>
+      <PageHeader eyebrow={t('nav_console')} title={t('invites')} description={t('invites_p')}>
+        {r.data && <Badge variant="secondary">{t(`signup_${r.data.signup}`)}</Badge>}
+        <FormDrawer trigger={<Button><PlusIcon data-icon="inline-start" />{t('new_invite')}</Button>} open={open} onOpenChange={v => { setOpen(v); if (v) setF({ uses: 1, days: 7, note: '' }) }}
+          title={t('new_invite')} submit={t('make_link')} onSubmit={make}>
+          <FieldGroup>
             <Field><FieldLabel htmlFor="iv-uses">{t('uses')}</FieldLabel><Input id="iv-uses" type="number" min={1} max={1000} value={f.uses} onChange={e => setF({ ...f, uses: Number(e.target.value) })} /></Field>
             <Field><FieldLabel htmlFor="iv-days">{t('valid_days')}</FieldLabel><Input id="iv-days" type="number" min={0} max={365} value={f.days} onChange={e => setF({ ...f, days: Number(e.target.value) })} /></Field>
             <Field><FieldLabel htmlFor="iv-note">{t('note')}</FieldLabel><Input id="iv-note" value={f.note} onChange={e => setF({ ...f, note: e.target.value })} maxLength={80} /></Field>
-            <Button type="submit" disabled={make.isPending}>{t('make_link')}</Button>
-          </form>
-        </CardContent>
-      </Card>
+          </FieldGroup>
+        </FormDrawer>
+      </PageHeader>
+      <InfoDrawer open={!!link} onOpenChange={v => { if (!v) setLink('') }} title={t('invite_link')}><CopyField value={link} /></InfoDrawer>
       <Card>
         <CardContent>
-          {r.isPending ? <RowsSkeleton /> : !r.data?.rows.length ? <EmptyState icon={MailIcon} title={t('no_invites')} /> : (
-            <Table>
-              <TableHeader><TableRow><TableHead>{t('code')}</TableHead><TableHead>{t('note')}</TableHead><TableHead>{t('left')}</TableHead><TableHead>{t('expires')}</TableHead><TableHead>{t('by')}</TableHead><TableHead /></TableRow></TableHeader>
-              <TableBody>{r.data.rows.map(i => (
-                <TableRow key={i.id}>
-                  <TableCell className="font-mono">{i.id}</TableCell><TableCell className="max-w-[220px] truncate">{i.note || '—'}</TableCell>
-                  <TableCell className="font-mono">{i.left}<span className="text-muted-foreground"> / {i.left + i.used}</span></TableCell>
-                  <TableCell>{i.expired ? <Badge variant="destructive">{t('expired')}</Badge> : i.expires ? date(i.expires) : '∞'}</TableCell>
-                  <TableCell>{i.by || '—'}</TableCell>
-                  <TableCell className="text-right"><Button variant="ghost" size="sm" onClick={async () => { await act(() => post(`/admin/invites/${i.id}/revoke`)); qc.invalidateQueries({ queryKey: ['invites'] }) }}>{t('revoke')}</Button></TableCell>
-                </TableRow>
-              ))}</TableBody>
-            </Table>
-          )}
+          <DataTable l={l} rows={r.data?.rows} loading={r.isFetching && !r.data} error={r.error} retry={() => r.refetch()} rowKey={i => i.id}
+            empty={{ icon: MailIcon, title: t('no_invites') }}
+            columns={[
+              { key: 'id', header: t('code'), mono: true, cell: i => i.id },
+              { key: 'note', header: t('note'), cell: i => <Trunc text={i.note} /> },
+              { key: 'left', header: t('left'), align: 'right', mono: true, cell: i => <>{i.left}<span className="text-muted-foreground"> / {i.left + i.used}</span></> },
+              { key: 'expires', header: t('expires'), cell: i => i.expired ? <Badge variant="destructive">{t('expired')}</Badge> : i.expires ? <TimeText at={i.expires} /> : '∞' },
+              { key: 'by', header: t('by'), cell: i => i.by || '—' },
+              { key: 'revoke', header: <span className="sr-only">{t('actions')}</span>, className: 'text-right', cell: i => (
+                <Confirm title={t('revoke_invite_t')} description={t('revoke_invite_p')} action={t('revoke')} onConfirm={async () => { await act(() => post(`/admin/invites/${i.id}/revoke`)); qc.invalidateQueries({ queryKey: ['invites'] }) }}
+                  trigger={<Button variant="ghost" size="sm">{t('revoke')}</Button>} />
+              ) },
+            ]} />
+          {r.data && r.data.total > 0 && <Pager l={l} total={r.data.total} pages={r.data.pages} />}
         </CardContent>
       </Card>
     </>
