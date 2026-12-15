@@ -941,6 +941,19 @@ func (r *Relay) pairIDs(a, b string) {
 	x, y := r.heldAlloc(ia), r.heldAlloc(ib)
 	if x != nil && y != nil {
 		x.peer, y.peer = y, x
+		// a WS side connected before its pair came (a relay_switch's alloc, then its pair: the device binds as soon as
+		// the allocation is here) is told now, as serveWS would have: else it waited until the other side moved too
+		// (found on orb machines, 2026-12-16: 20 s with the session's data held)
+		for _, a := range []*Alloc{x, y} {
+			if a.wsc == nil {
+				continue
+			}
+			if bound, udp := peerBound(a.peer); bound && udp {
+				a.wsc.ctl(evPairedUDP)
+			} else if bound {
+				a.wsc.ctl(evPaired)
+			}
+		}
 	}
 	r.mu.Unlock()
 }

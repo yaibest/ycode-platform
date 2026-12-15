@@ -973,3 +973,43 @@ func TestWaitAlloc(t *testing.T) {
 		t.Fatal("an allocation that never comes")
 	}
 }
+
+// TestPairTellsWS: on a node, a WS side bound before its pair came is told it is paired when the pair comes (the
+// device binds as soon as a relay_switch's allocation is here; the pair follows)
+func TestPairTellsWS(t *testing.T) {
+	p := newPlat(t, nil)
+	r := p.s.relay
+	mk := func(mode string) *Alloc {
+		a := &Alloc{mode: mode, held: true}
+		npf.Random(a.id[:])
+		var h [3]byte
+		copy(h[:], a.id[:3])
+		r.mu.Lock()
+		r.byHint[h] = a
+		r.mu.Unlock()
+		return a
+	}
+	w, u := mk("ws"), mk("udp")
+	conn := &wsRelayConn{out: make(chan []byte, 8), done: make(chan struct{}), alloc: w}
+	w.wsc = conn
+	r.pairIDs(npf.B64(w.id[:]), npf.B64(u.id[:]))
+	select {
+	case b := <-conn.out:
+		if len(b) != 2 || b[0] != 0 || b[1] != evPairedUDP {
+			t.Fatalf("told %v", b)
+		}
+	default:
+		t.Fatal("the WS side was not told it is paired")
+	}
+	if w.peer != u || u.peer != w {
+		t.Fatal("not paired")
+	}
+	r.mu.Lock()   /* (the stand-in connection has no socket: not left for the relay's close) */
+	w.wsc = nil
+	for h, a := range r.byHint {
+		if a == w || a == u {
+			delete(r.byHint, h)
+		}
+	}
+	r.mu.Unlock()
+}
