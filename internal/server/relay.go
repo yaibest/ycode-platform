@@ -294,6 +294,11 @@ func (r *Relay) replace(old, na, other *Alloc) {
 	}
 	if na.node != nil {
 		r.termsOut(na)
+		if na.accepted {
+			// (a node caps a side it was not told accepted at pendingSide: after a switch mid-call the new side's
+			// data stopped there, the session stalled; found on a real deployment, 2026-12-15)
+			na.node.send(obj{"t": "accept", "id": npf.B64(na.id[:])})
+		}
 		if other != nil {
 			na.node.send(obj{"t": "pair", "a": npf.B64(na.id[:]), "b": npf.B64(other.id[:])})
 		}

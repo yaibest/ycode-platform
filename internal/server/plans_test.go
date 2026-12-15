@@ -912,3 +912,36 @@ func TestDefaultPlan(t *testing.T) {
 		t.Fatal("an off plan made the default")
 	}
 }
+
+// TestSwitchAcceptOnNode: a side switched to the WS relay mid-call on a relay node: the node is told the new
+// allocation is accepted (else it caps that side at pendingSide and the session stalls)
+func TestSwitchAcceptOnNode(t *testing.T) {
+	p := newPlat(t, nil)
+	r := p.s.relay
+	n := &nodeConn{id: "rn-test", out: make(chan []byte, 64), done: make(chan struct{}), ws: "wss://x/relay", udp: []string{"127.0.0.1:1"}}
+	npf.Random(n.key[:])
+	n.lastStats = time.Now()
+	k := &Call{id: "switch"}
+	old := r.remoteAlloc(n, k, 0, true)
+	other := r.remoteAlloc(n, k, 1, true)
+	r.pair(old, other)
+	old.accepted, other.accepted = true, true
+	na := r.allocNear(k, 0, false, other)
+	r.replace(old, na, other)
+	accepted, paired := false, false
+	for len(n.out) > 0 {
+		var m map[string]any
+		if unseal(n.key, <-n.out, &m) != nil {
+			t.Fatal("a message that does not open")
+		}
+		if m["t"] == "accept" && m["id"] == npf.B64(na.id[:]) {
+			accepted = true
+		}
+		if m["t"] == "pair" && m["a"] == npf.B64(na.id[:]) {
+			paired = true
+		}
+	}
+	if !accepted || !paired || na.mode != "ws" || other.peer != na {
+		t.Fatalf("switch: accepted %v paired %v mode %s", accepted, paired, na.mode)
+	}
+}
