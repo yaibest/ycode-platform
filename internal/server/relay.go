@@ -844,6 +844,23 @@ func peerBound(b *Alloc) (bool, bool) {
 	return true, true
 }
 
+// allocWaitMax: a WS bind for an allocation not here yet waits for it this long (a node hears of an allocation from the
+// platform's control connection, which a busy node may read after the device that got it in the call's reply binds:
+// refused at once, libnpf took the relay as unreachable; found on orb machines, 2026-12-15)
+var allocWaitMax = 3 * time.Second
+
+// waitAlloc: the allocation of this hint, waited for up to until; with r.mu held when it returns
+func (r *Relay) waitAlloc(h [3]byte, until time.Time) *Alloc {
+	for {
+		r.mu.Lock()
+		if a := r.byHint[h]; a != nil || !time.Now().Before(until) {
+			return a
+		}
+		r.mu.Unlock()
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 func (r *Relay) serveWS(rw http.ResponseWriter, req *http.Request) {
 	ws, err := upgrader.Upgrade(rw, req, nil)
 	if err != nil {
@@ -862,8 +879,7 @@ func (r *Relay) serveWS(rw http.ResponseWriter, req *http.Request) {
 	}
 	var h [3]byte
 	copy(h[:], b[1:4])
-	r.mu.Lock()
-	a := r.byHint[h]
+	a := r.waitAlloc(h, time.Now().Add(allocWaitMax))
 	ok := a != nil && a.mode == "ws" && string(a.id[:]) == string(b[1:9])
 	var p *npf.Pkt
 	if ok {

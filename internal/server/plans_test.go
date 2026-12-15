@@ -945,3 +945,31 @@ func TestSwitchAcceptOnNode(t *testing.T) {
 		t.Fatalf("switch: accepted %v paired %v mode %s", accepted, paired, na.mode)
 	}
 }
+
+// TestWaitAlloc: a WS bind before its allocation is here waits for it (a busy node reads the platform's alloc late)
+func TestWaitAlloc(t *testing.T) {
+	p := newPlat(t, nil)
+	r := p.s.relay
+	var h [3]byte
+	copy(h[:], "abc")
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		r.mu.Lock()
+		r.byHint[h] = &Alloc{mode: "ws"}
+		r.mu.Unlock()
+	}()
+	t0 := time.Now()
+	a := r.waitAlloc(h, time.Now().Add(2*time.Second))
+	r.mu.Unlock()
+	if a == nil || time.Since(t0) > time.Second {
+		t.Fatalf("late allocation: %v after %v", a, time.Since(t0))
+	}
+	var g [3]byte
+	copy(g[:], "zzz")
+	t0 = time.Now()
+	a = r.waitAlloc(g, time.Now().Add(150*time.Millisecond))
+	r.mu.Unlock()
+	if a != nil || time.Since(t0) < 150*time.Millisecond {
+		t.Fatal("an allocation that never comes")
+	}
+}
