@@ -34,10 +34,15 @@ const (
 	nodeKeyLabel = "ycode-relay-node/1"
 	nodeSendQ    = 4096             // messages waiting for a node's connection; past it the connection is closed
 	nodeMsgMax   = 1 << 20          // a message from a node
-	nodeStatsS   = 5                // the node's stats every this many seconds
 	nodeDead     = 30 * time.Second // no stats this long: the node is gone (not chosen)
 	heldIdle     = 10 * time.Minute // on a node: an allocation of the platform's with nothing for this long goes
 	nodeCapDef   = 1000             // a node's sessions when it does not say
+)
+
+// (variables: the tests make them short)
+var (
+	nodeStatsEvery = 5 * time.Second // the node's stats this often; each answered by the platform's "ack"
+	nodeReadIdle   = 2 * nodeDead    // on the node: nothing from the platform this long (not even an ack): connected again
 )
 
 // RelayNodeRec: a relay node the operator added
@@ -411,6 +416,7 @@ func (r *Relay) serveNode(rw http.ResponseWriter, req *http.Request) {
 			}
 			return false
 		})
+		n.send(obj{"t": "ack"}) // (the node hears from the platform while no allocation comes: else it reads nothing for a minute and connects again)
 	}
 }
 
@@ -788,7 +794,7 @@ func nodeSession(ctx context.Context, r *Relay, host *nodeHost, id string, key [
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
-		t := time.NewTicker(nodeStatsS * time.Second)
+		t := time.NewTicker(nodeStatsEvery)
 		defer t.Stop()
 		for {
 			select {
@@ -807,7 +813,7 @@ func nodeSession(ctx context.Context, r *Relay, host *nodeHost, id string, key [
 	}()
 	write(r.nodeStats())
 	for {
-		ws.SetReadDeadline(time.Now().Add(2 * nodeDead))
+		ws.SetReadDeadline(time.Now().Add(nodeReadIdle))
 		_, b, err := ws.ReadMessage()
 		if err != nil {
 			return err

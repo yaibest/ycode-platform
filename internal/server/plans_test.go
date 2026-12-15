@@ -340,6 +340,9 @@ func TestWebSignupSettings(t *testing.T) {
 }
 
 func TestRelayNode(t *testing.T) {
+	se, ri := nodeStatsEvery, nodeReadIdle
+	nodeStatsEvery, nodeReadIdle = 200*time.Millisecond, time.Second
+	defer func() { nodeStatsEvery, nodeReadIdle = se, ri }()
 	p := newPlat(t, nil)
 	AddAccount(p.dir, "admin", "", "adminpass1", true)
 	a := p.web()
@@ -399,6 +402,24 @@ func TestRelayNode(t *testing.T) {
 	}
 	p.s.relay.release(x)
 	p.s.relay.release(y)
+	// an idle node stays on its connection: the platform answers each stats with an ack, so the node's read never
+	// waits its whole limit (a real deployment, 2026-12-15: it connected again every minute)
+	p.s.relay.mu.Lock()
+	var first *nodeConn
+	for _, c := range p.s.relay.nodes {
+		first = c
+	}
+	p.s.relay.mu.Unlock()
+	time.Sleep(2500 * time.Millisecond)
+	p.s.relay.mu.Lock()
+	var now *nodeConn
+	for _, c := range p.s.relay.nodes {
+		now = c
+	}
+	p.s.relay.mu.Unlock()
+	if first == nil || now != first {
+		t.Fatal("the idle node connected again")
+	}
 	// a wrong token is refused; a disabled node is cut off
 	a.do("POST", "/api/admin/nodes/"+row["id"].(string)+"/disable", obj{}, nil)
 	time.Sleep(300 * time.Millisecond)

@@ -201,7 +201,11 @@ if [ $first = 1 ] && [ -n "$admin" ]; then
 fi
 systemctl restart "$unit"
 scheme=https; [ $notls = 1 ] && scheme=http
-for i in $(seq 1 30); do curl -fsk -o /dev/null "https://127.0.0.1:$port/healthz" 2>/dev/null && break; curl -fs -o /dev/null "http://127.0.0.1:$port/healthz" 2>/dev/null && break; sleep 1; done
+# up yet? (with --domain the name too: a certificate of its own answers only to it, not to 127.0.0.1)
+for i in $(seq 1 30); do
+    [ -n "$domain" ] && curl -fsk -o /dev/null --resolve "$domain:$port:127.0.0.1" "https://$domain:$port/healthz" 2>/dev/null && break
+    curl -fsk -o /dev/null "https://127.0.0.1:$port/healthz" 2>/dev/null && break; curl -fs -o /dev/null "http://127.0.0.1:$port/healthz" 2>/dev/null && break; sleep 1
+done
 say ""
 say "ycode-platform is running (systemctl status $unit)"
 say "  web:      https://$host$([ "$port" = 443 ] || printf ':%s' "$port")/"
