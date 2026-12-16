@@ -100,6 +100,22 @@ set +e
 "$build/e2e"
 rc=$?
 set -e
+
+# hole punching (E2E_P2P=0 skips it): the platform again with the test switches (--test-one-host: loopback counts
+# as a LAN; --test-probe-e3: a third probe endpoint on this host, the nodes measure EIM instead of UNKNOWN), two
+# nodes with test_one_host call each other and go direct. Without the switches (above) every call stays on the relay.
+if [ "$uport" != 0 ] && [ "${E2E_P2P:-1}" != 0 ] && [ $rc = 0 ]; then
+    e3port=$(free_port DGRAM)
+    kill $(cat "$work/pid"); while kill -0 $(cat "$work/pid") 2>/dev/null; do sleep 0.1; done
+    echo "---- hole punching: --test-one-host --test-probe-e3 ----" >> "$work/platform.log"
+    sed "s|--dev-tls|--dev-tls --test-one-host --test-probe-e3 ${E2E_UDP_BIND:-127.0.0.1}:$e3port|" "$work/start.sh" > "$work/start-p2p.sh"
+    sh "$work/start-p2p.sh"
+    echo "== e2e hole punching (E3 on $e3port)"
+    set +e
+    E2E_P2P=1 E2E_CALLS="$work/platform/calls.jsonl" "$build/e2e"
+    rc=$?
+    set -e
+fi
 echo "== platform log: $work/platform.log"
-grep -E "login:|enroll:|call |account|restart|NAT probe" "$work/platform.log" | sed 's/^/   /' | tail -40
+grep -E "login:|enroll:|call |account|restart|NAT probe|hole punching" "$work/platform.log" | sed 's/^/   /' | tail -40
 exit $rc

@@ -21,6 +21,10 @@
  *   E2E_SHARE       1: also the share code part
  *   E2E_LOG         1: libnpf's log lines (info) to stderr
  *   E2E_PROBE       1: the platform probes NAT (it has a UDP relay): udp=1 expected
+ *   E2E_P2P         1: only the hole punching part (run.sh starts the platform again for it with
+ *                   --test-one-host and a third probe endpoint, --test-probe-e3): a host and a device,
+ *                   both with test_one_host, measure EIM, punch S1 and go direct; the UDP relay is
+ *                   released after its standby; the call record (E2E_CALLS) has the round
  */
 #define _POSIX_C_SOURCE 200809L
 #include <pthread.h>
@@ -136,7 +140,11 @@ typedef struct inst {
     size_t      rxtotal;            /* every channel byte received */
     int         requests;
     char        nat[200];           /* its last "nat: ..." log line */
+    int         released;           /* "relay released" lines (the caller: direct for 30 s) */
+    int         rounds;             /* "punch round" lines */
 } inst;
+
+static const char *overrides = "remote_admin = off\n";
 
 static int list_taken;                      /* a host log line said a new server list was taken */
 
@@ -147,6 +155,12 @@ static void on_log(void *user, int level, const char *line)
     if (nat) {
         pthread_mutex_lock(&mu);
         snprintf(i->nat, sizeof i->nat, "%s", nat);
+        pthread_mutex_unlock(&mu);
+    }
+    if (strstr(line, "relay released") || strstr(line, "punch round")) {
+        pthread_mutex_lock(&mu);
+        i->released += strstr(line, "relay released") != NULL;
+        i->rounds += strstr(line, "punch round") != NULL;
         pthread_mutex_unlock(&mu);
     }
     if (strstr(line, "server list: serial") && !strcmp(i->name, "host")) {
@@ -321,7 +335,7 @@ static npf_t *make(inst *i, const char *dir, int role, const char *model_cred, c
     o.app_name = "ycode";
     o.app_ver = "0.0.1-e2e";
     o.log_level = NPF_LEVEL_INFO;
-    o.overrides = "remote_admin = off\n";
+    o.overrides = overrides;
     rc = npf_create(&o, &n, err, sizeof err);
     check(rc == NPF_OK, "%s: npf_create (%s)", i->name, rc == NPF_OK ? "ok" : err);
     i->n = n;
@@ -587,11 +601,15 @@ static int echo(inst *dev, inst *host, const char *tag)
     int rc = -1, ok;
     char msg[128], want[160];
     svc_reset();
-    if (npf_service_open(dev->n, get_u32(&dev->session), "ycode", "ycode/1", "{}", svc_cb, NULL, &svc) != NPF_OK)
+    if ((rc = npf_service_open(dev->n, get_u32(&dev->session), "ycode", "ycode/1", "{}", svc_cb, NULL, &svc)) != NPF_OK) {
+        printf("echo (%s): npf_service_open %d\n", tag, rc);
         return 0;
+    }
     WAIT_UNTIL(svc_done(&ch, &rc), 15000);
-    if (!svc_done(&ch, &rc) || rc != NPF_OK)
+    if (!svc_done(&ch, &rc) || rc != NPF_OK) {
+        printf("echo (%s): the service's answer %d\n", tag, svc_done(&ch, &rc) ? rc : -1);
         return 0;
+    }
     snprintf(msg, sizeof msg, "echo (%s)", tag);
     snprintf(want, sizeof want, "re: %s", msg);
     pthread_mutex_lock(&mu);
@@ -625,6 +643,79 @@ static uint32_t call_keep(inst *dev, inst *host, const char *password, const cha
     return get_u32(&dev->session) ? peer : 0;
 }
 
+/* the hole punching part (E2E_P2P): a host and a device on one host (test_one_host), E3 there too: EIM both,
+ * an S1 round, a direct path; the UDP relay released after 30 s direct; the record has it */
+static int p2p_part(const char *dir, const char *cred)
+{
+    static inst host = {.name = "host"}, dev = {.name = "device"};   /* ("host": it answers on the channel) */
+    static const char *const proto[] = {"ycode/1"};
+    char hdir[512], ddir[512], nat[200], err[256], line[8192];
+    const char *calls = env("E2E_CALLS", NULL);
+    npf_resource r;
+    uint32_t peer;
+    int p, found = 0;
+    int64_t t0;
+    overrides = "remote_admin = off\ntest_one_host = 1\n";
+    snprintf(hdir, sizeof hdir, "%s/p2p-host", dir);
+    snprintf(ddir, sizeof ddir, "%s/p2p-dev", dir);
+    if (!make(&host, hdir, NPF_ROLE_NODE, cred, "hw-e2e0123456789abcdef02"))
+        return 1;
+    npf_resource_init(&r);
+    r.type = NPF_RES_APP;
+    r.name = "ycode";
+    r.svc = "ycode";
+    r.proto = proto;
+    r.nproto = 1;
+    npf_resource_put(host.n, &r, err, sizeof err);
+    npf_start(host.n);
+    WAIT_UNTIL(is_online(host.n) && number_of(host.n) && nat_of(&host, nat, sizeof nat), 30000);
+    host.number = number_of(host.n);
+    check(host.number != 0, "p2p: host enrolled and online, number %llu", (unsigned long long)host.number);
+    check(strstr(nat, "udp=1 map=EIM") != NULL, "p2p: host's NAT profile with E3 (%s)", nat);
+    npf_pairing_password_set(host.n, "pairing-e2e-123", err, sizeof err);
+    if (!make(&dev, ddir, NPF_ROLE_NODE, NULL, NULL))
+        return 1;
+    npf_start(dev.n);
+    WAIT_UNTIL(is_online(dev.n) && nat_of(&dev, nat, sizeof nat), 20000);
+    check(strstr(nat, "udp=1 map=EIM") != NULL, "p2p: device's NAT profile with E3 (%s)", nat);
+    t0 = now_ms();
+    if ((peer = call_keep(&dev, &host, "pairing-e2e-123", "p2p"))) {
+        WAIT_UNTIL(path_of(&dev) == NPF_PATH_DIRECT, 30000);
+        p = path_of(&dev);
+        check(p == NPF_PATH_DIRECT, "p2p: the device's session went direct (%s, %lld ms after the call, %d rounds)",
+              path_name(p), (long long)(now_ms() - t0), get_int(&dev.rounds));
+        WAIT_UNTIL(path_of(&host) == NPF_PATH_DIRECT, 10000);
+        check(path_of(&host) == NPF_PATH_DIRECT, "p2p: the host's too (%s)", path_name(path_of(&host)));
+        check(echo(&dev, &host, "direct"), "p2p: bytes both ways on the direct path");
+        WAIT_UNTIL(get_int(&dev.released) > 0, 60000);
+        check(get_int(&dev.released) > 0, "p2p: the UDP relay released after its standby (%lld ms after the call)",
+              (long long)(now_ms() - t0));
+        check(path_of(&dev) == NPF_PATH_DIRECT && echo(&dev, &host, "direct, no relay"),
+              "p2p: still direct, bytes both ways without the relay");
+        npf_peer_remove(dev.n, peer);
+        WAIT_UNTIL(get_u32(&dev.session) == 0, 10000);
+        sleep_ms(1000);
+        if (calls) {   /* the call record: the round, the path */
+            FILE *f = fopen(calls, "r");
+            while (f && fgets(line, sizeof line, f))
+                if (strstr(line, "\"path\":\"p2p\"") && strstr(line, "\"r\":\"ok\"") && strstr(line, "\"s\":\"S1")
+                    && strstr(line, "\"relay_off\":")) {
+                    found = 1;
+                    printf("call record: %.600s", line);
+                }
+            if (f)
+                fclose(f);
+            check(found, "p2p: the call record has the S1 round, the direct path and the relays' release");
+        }
+    }
+    npf_stop(dev.n);
+    npf_destroy(dev.n);
+    npf_stop(host.n);
+    npf_destroy(host.n);
+    printf("%s: %d failed\n", fails ? "FAIL" : "PASS", fails);
+    return fails ? 1 : 0;
+}
+
 int main(void)
 {
     const char *dir = env("E2E_DIR", NULL), *cred = env("E2E_MODEL_CRED", NULL), *restart = env("E2E_RESTART", "");
@@ -645,8 +736,10 @@ int main(void)
     snprintf(ddir, sizeof ddir, "%s/dev", dir);
     snprintf(d2dir, sizeof d2dir, "%s/dev2", dir);
     printf("libnpf %s\n", npf_version());
-    probe_vectors();
     npf_udp_hook_set(no_bypass, NULL);
+    if (env("E2E_P2P", NULL))
+        return p2p_part(dir, cred);
+    probe_vectors();
 #ifdef E2E_MODULE
     if (env("E2E_BY_LOGIN", NULL))
         check(npf_register_module(&by_login_module) == 0, "a by_login module registered");

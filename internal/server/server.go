@@ -35,15 +35,21 @@ type Config struct {
 	Listen    string // the TCP address of the WSS listener (signaling and the WS relay)
 	UDPListen []string
 	ProbeUDP  string // E2 of the NAT probe (natprobe.go): the UDP address of a socket of its own ("" none)
-	CertFile  string
-	KeyFile   string
-	DevTLS    bool   // a self-signed certificate made at start (libnpf does not verify TLS: security.md 7.1)
-	NoTLS     bool   // plain ws:// (behind a TLS-terminating proxy)
-	Domain    string // a certificate for this name from Let's Encrypt (ACME tls-alpn-01 on this listener), renewed by itself
-	ACMEEmail string // the ACME account's contact (optional)
-	Image     string // the container image the console's relay command names (install.go)
-	Admin     string // a first administrator made at start when there is no account (its password logged once)
-	Redirect  int    // tests and maintenance: send every login a redirect to this server id
+	// TestProbeE3: tests only: a third probe endpoint on this host (a socket of its own, after E2), until relay
+	// nodes give E3 (ycode plan 16 step 2); the e2e's way to a known mapping (EIM) on 127.0.0.1
+	TestProbeE3 string
+	// TestOneHost: tests only (security.md 11.1 test_one_host): the platform and the nodes on one host, loopback
+	// counts as a LAN address and public candidates need not be seen ones
+	TestOneHost bool
+	CertFile    string
+	KeyFile     string
+	DevTLS      bool   // a self-signed certificate made at start (libnpf does not verify TLS: security.md 7.1)
+	NoTLS       bool   // plain ws:// (behind a TLS-terminating proxy)
+	Domain      string // a certificate for this name from Let's Encrypt (ACME tls-alpn-01 on this listener), renewed by itself
+	ACMEEmail   string // the ACME account's contact (optional)
+	Image       string // the container image the console's relay command names (install.go)
+	Admin       string // a first administrator made at start when there is no account (its password logged once)
+	Redirect    int    // tests and maintenance: send every login a redirect to this server id
 	// TrustProxy: the reverse proxies in front (a WAF, nginx), comma-separated IPs or CIDRs ("" none): a request from
 	// one of them is from the address its X-Forwarded-For names (the rightmost not a proxy itself), else X-Real-IP
 	TrustProxy string
@@ -76,6 +82,7 @@ type Server struct {
 
 	relay     *Relay
 	probePort int        // E2's port (0: none)
+	probeE3   int        // the tests' E3 port (TestProbeE3; 0: none)
 	probes    probeStore // nodes.go: what each host measured
 	prefs     prefState  // nodes.go: accounts whose relay choice the last call passed over
 	lim       *limits
@@ -119,6 +126,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	st.Do(migrateNodes) // (tiers to plans, free-typed regions into the library: once)
 	s.relay = newRelay(s)
+	s.relay.onBound = s.onRelayBound
 	if m, err1 := npf.UnB64N(k.ProbeMaster, 32); err1 == nil {
 		if t, err2 := npf.UnB64N(k.TicketSecret, 32); err2 == nil {
 			s.relay.nat = newNatProbe(m, t)
@@ -154,6 +162,13 @@ func (s *Server) Start() error {
 			return err
 		}
 		s.probePort = a.Port
+		if s.cfg.TestProbeE3 != "" {
+			a3, err := s.relay.listenProbe(s.cfg.TestProbeE3)
+			if err != nil {
+				return err
+			}
+			s.probeE3 = a3.Port
+		}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc(pathOf(s.keys.URL, "/sig"), s.serveSig)

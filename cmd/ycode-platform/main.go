@@ -199,6 +199,8 @@ func serve(args []string) {
 	fs.StringVar(&cfg.Admin, "admin", env("YCP_ADMIN", ""), "with no account yet: make this administrator, its password logged once (YCP_ADMIN)")
 	fs.StringVar(&cfg.Image, "image", env("YCP_IMAGE", relayImage()), "the container image the console's relay command names")
 	fs.StringVar(&cfg.TrustProxy, "trust-proxy", env("YCP_TRUST_PROXY", ""), "the reverse proxies in front (a WAF, nginx): IPs or CIDRs, comma-separated; their X-Forwarded-For names the client (YCP_TRUST_PROXY)")
+	fs.StringVar(&cfg.TestProbeE3, "test-probe-e3", "", "TESTS ONLY: a third NAT probe endpoint on this host (UDP address), until relay nodes give E3")
+	fs.BoolVar(&cfg.TestOneHost, "test-one-host", false, "TESTS ONLY: the platform and the nodes on one host: loopback candidates count as LAN ones")
 	fs.IntVar(&cfg.LocalRelayCap, "relay-capacity", 1000, "sessions this server relays itself when relay nodes are there to choose from (0: only the nodes)")
 	initFlags(fs, &o)
 	fs.Parse(args)

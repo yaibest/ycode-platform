@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -12,7 +13,9 @@ import (
 // Calls (signaling.md "呼叫与端到端连接"): the caller's call, the callee's
 // incoming and its answer, the handshake carried, the relays allocated
 // before the incoming goes (the caller's in the call's reply), the ends.
-// No hole punching yet: no punch_start, so both sides stay on the relay.
+// Hole punching (punch*.go): each side's candidates go to the other filtered
+// for this call, the rounds the platform plans; a call whose plan this version
+// does not run, or whose rounds all fail, stays on the relay.
 
 const (
 	incomingWait = 20 * time.Second
@@ -21,7 +24,7 @@ const (
 	hsBytes      = 512 // each
 	switchesMax  = 2   // relay_switch reallocations before call_established
 	endedKeep    = 10 * time.Minute
-	callsPerNode = 256 // calls at once per identity
+	callsPerNode = 256 // direct calls kept per callee (callsSweep): past it the oldest are forgotten
 )
 
 const (
@@ -53,6 +56,7 @@ type Call struct {
 	start       time.Time
 	endedAt     time.Time
 	rec         CallRecord
+	pu          punchState // punch.go
 }
 
 func (s *Server) partyConn(p *party) *Conn {
@@ -102,6 +106,7 @@ type callData struct {
 	Tcert  string          `json:"tcert"`
 	Share  bool            `json:"share"`
 	Nat    json.RawMessage `json:"nat"`
+	Cand   json.RawMessage `json:"cand"`
 }
 
 // the profile passed on: what the other side may see of it (no pub_proof, no pm)
@@ -175,6 +180,7 @@ func (s *Server) onCall(c *Conn, m *Msg) {
 	k.b.natUDP = calleeUDP
 	k.rec = CallRecord{CallID: id, Start: nowS(), Caller: k.a.String(), CallerIP: c.ip, CallerApp: k.a.app,
 		Callee: k.b.String(), CalleeIP: callee.ip, Auth: d.Auth, Result: "calling"}
+	s.punchInit(k, d.Nat, d.Cand, c)
 	s.mu.Lock()
 	if _, dup := s.calls[id]; dup {
 		s.mu.Unlock()
@@ -185,7 +191,7 @@ func (s *Server) onCall(c *Conn, m *Msg) {
 	s.mu.Unlock()
 
 	// relays for both sides now: the caller binds while the callee answers; on the callee owner's plan (plans.go).
-	// No relay means no path in this version (no hole punching yet): a used-up quota refuses the call
+	// a used-up quota refuses the call (a path only by punching is not offered to it)
 	terms := s.relayPolicy(num)
 	if !terms.allow && terms.reason == "quota" {
 		s.mu.Lock()
@@ -228,7 +234,10 @@ func (s *Server) onCall(c *Conn, m *Msg) {
 	if c.appName != "" {
 		caller["app"] = obj{"name": c.appName, "ver": c.appVer}
 	}
-	inc := obj{"call_id": id, "caller": caller, "auth": d.Auth, "hs": d.Hs, "nat": natA, "cand": []any{}}
+	inc := obj{"call_id": id, "caller": caller, "auth": d.Auth, "hs": d.Hs, "nat": natA, "cand": s.candsFor(k, 1)}
+	if k.pu.sched.Stop == stopSecure {
+		inc["secure"] = true
+	}
 	if d.Auth == "pake" {
 		inc["cpace"] = d.Cpace
 		if d.Ident != "" {
@@ -247,6 +256,7 @@ type incomingReply struct {
 	Hs    string          `json:"hs"`
 	Cpace string          `json:"cpace"`
 	Nat   json.RawMessage `json:"nat"`
+	Cand  json.RawMessage `json:"cand"`
 }
 
 // the callee's answer to incoming (nil: none in 20 s, or it went)
@@ -276,6 +286,7 @@ func (s *Server) answered(k *Call, r *Msg) {
 		return
 	}
 	natB, udpB := natOut(d.Nat)
+	calleeConn := s.partyConn(&k.b)
 	k.mu.Lock()
 	if k.state != csSetup {
 		k.mu.Unlock()
@@ -283,11 +294,16 @@ func (s *Server) answered(k *Call, r *Msg) {
 	}
 	k.state = csAccepted
 	k.b.natUDP = udpB
+	s.punchSideSet(k, 1, d.Nat, d.Cand, calleeConn)
+	secure := k.pu.sched.Stop == stopSecure
 	k.rec.Accepted = nowS()
 	k.rec.Result = "accepted"
 	k.mu.Unlock()
 	s.relay.accepted(k)
-	acc := obj{"call_id": k.id, "hs": d.Hs, "nat": natB, "cand": []any{}}
+	acc := obj{"call_id": k.id, "hs": d.Hs, "nat": natB, "cand": s.candsFor(k, 0)}
+	if secure {
+		acc["secure"] = true
+	}
 	if d.Cpace != "" {
 		acc["cpace"] = d.Cpace
 	}
@@ -303,6 +319,9 @@ func (s *Server) answered(k *Call, r *Msg) {
 	}
 	caller.event("call_accepted", acc)
 	s.logf("call %s: accepted", k.id)
+	if k.auth != "pake" { // a pairing's rounds wait for its handshake (handshake_done, security.md 8.3)
+		s.punchBegin(k)
+	}
 }
 
 // the call of a message (a call_id of a call this connection is a party to): the call and its side (0 caller)
@@ -356,8 +375,12 @@ func (s *Server) onHandshake(c *Conn, m *Msg) {
 func (s *Server) onHandshakeDone(c *Conn, m *Msg) {
 	if k, side, _ := s.callOf(c, m.Data); k != nil && side == 1 {
 		k.mu.Lock()
+		first := !k.hsDone && k.state == csAccepted
 		k.hsDone = true
 		k.mu.Unlock()
+		if first && k.auth == "pake" {
+			s.punchBegin(k)
+		}
 	}
 }
 
@@ -403,6 +426,12 @@ func (s *Server) endCall(k *Call, reason, by string, rejected bool) bool {
 	}
 	k.state = csEnded
 	k.endedAt = time.Now()
+	k.punchStop()
+	if k.direct() {
+		k.rec.Path = "p2p"
+	} else if k.rec.Accepted != 0 {
+		k.rec.Path = "relay"
+	}
 	if rejected {
 		k.rec.Result = reason
 	} else {
@@ -449,6 +478,21 @@ func (s *Server) onRelaySwitch(c *Conn, m *Msg) {
 		return
 	}
 	k.mu.Lock()
+	if len(d.Nat) > 0 && k.state == csAccepted { // udp_back: the side's new profile (as punch_update)
+		_, udp := natOut(d.Nat)
+		if side == 0 {
+			k.a.natUDP = udp
+		} else {
+			k.b.natUDP = udp
+		}
+		s.punchSideSet(k, side, d.Nat, nil, c)
+	}
+	if k.state == csAccepted && d.Mode == "udp" && s.relay.liveMode(k.alloc[0]) == "" && s.relay.liveMode(k.alloc[1]) == "" &&
+		(k.alloc[0] != nil || k.alloc[1] != nil) {
+		k.mu.Unlock()
+		s.relayAgain(k) // the direct path lost after both were released: a new pair
+		return
+	}
 	if k.state != csAccepted || k.alloc[side] == nil {
 		k.mu.Unlock()
 		return
@@ -493,6 +537,40 @@ func (s *Server) onRelaySwitch(c *Conn, m *Msg) {
 			to.event("relay_switch", obj{"call_id": k.id, "relay": s.relay.describe(k.alloc[i])})
 		}
 	}
+	s.punchRelayMode(k)
+}
+
+// relayAgain: both allocations were released (direct for 30 s) and the direct path went: a new pair, to both
+// (signaling.md "直连后释放、失效后重新分配")
+func (s *Server) relayAgain(k *Call) {
+	k.mu.Lock()
+	again := k.switches < switchesMax*4
+	k.switches++
+	udpA, udpB := k.a.natUDP, k.b.natUDP
+	k.mu.Unlock()
+	terms := s.relayPolicy(k.b.node)
+	if !again || !terms.allow {
+		return
+	}
+	a, b := s.relay.allocPair(k, udpA, udpB, &nodeSel{level: terms.level, pref: terms.pref})
+	s.relay.setTerms(terms, a, b)
+	k.mu.Lock()
+	if k.state != csAccepted {
+		k.mu.Unlock()
+		s.relay.release(a)
+		s.relay.release(b)
+		return
+	}
+	k.alloc[0], k.alloc[1] = a, b
+	k.rec.Relays = append(k.rec.Relays, a.mode+"/"+b.mode)
+	k.mu.Unlock()
+	s.relay.accepted(k)
+	for i := 0; i < 2; i++ {
+		if to := s.sideConn(k, i); to != nil {
+			to.event("relay_switch", obj{"call_id": k.id, "relay": s.relay.describe(k.alloc[i])})
+		}
+	}
+	s.logf("call %s: the direct path lost after the relays went: a new pair", k.id)
 }
 
 func (s *Server) onRelayRelease(c *Conn, m *Msg) {
@@ -500,11 +578,18 @@ func (s *Server) onRelayRelease(c *Conn, m *Msg) {
 	if k == nil || side != 0 {
 		return
 	}
+	k.mu.Lock()
+	al := k.alloc
+	if k.state == csAccepted && k.rec.RelayOff == 0 {
+		k.rec.RelayOff = nowS()
+	}
+	k.mu.Unlock()
 	for i := 0; i < 2; i++ {
-		if a := k.alloc[i]; a != nil {
+		if a := al[i]; a != nil {
 			s.relay.release(a)
 		}
 	}
+	s.logf("call %s: relays released (direct)", k.id)
 }
 
 func (s *Server) onNatReport(c *Conn, m *Msg) {
@@ -517,21 +602,6 @@ func (s *Server) onNatReport(c *Conn, m *Msg) {
 		s.mu.Lock() // (read by the callers' goroutines)
 		c.nat, c.natUDP, c.pubIP, c.pubSeen = d.Nat, udp, ip, seen
 		s.mu.Unlock()
-	}
-}
-
-func (s *Server) onPunchUpdate(c *Conn, m *Msg) {
-	if k, side, d := s.callOf(c, m.Data); k != nil {
-		if raw, err := json.Marshal(d["nat"]); err == nil {
-			_, udp := natOut(raw)
-			k.mu.Lock()
-			if side == 0 {
-				k.a.natUDP = udp
-			} else {
-				k.b.natUDP = udp
-			}
-			k.mu.Unlock()
-		}
 	}
 }
 
@@ -574,10 +644,23 @@ func (s *Server) callsSweep() {
 		all = append(all, k)
 	}
 	s.mu.Unlock()
+	// direct calls by callee: past callsPerNode the oldest are forgotten (a node that crashed never sends their
+	// call_end, and a direct call has no relay to go idle)
+	direct := map[string][]*Call{}
 	for _, k := range all {
+		here := s.partyConn(&k.a) != nil || s.partyConn(&k.b) != nil
 		k.mu.Lock()
-		st, ended := k.state, k.endedAt
+		st, ended, isDirect := k.state, k.endedAt, k.direct()
+		if here || !isDirect {
+			k.pu.lostAt = time.Time{}
+		} else if k.pu.lostAt.IsZero() {
+			k.pu.lostAt = now
+		}
+		lost := isDirect && !k.pu.lostAt.IsZero() && now.Sub(k.pu.lostAt) > directLostKeep
 		k.mu.Unlock()
+		if st == csAccepted && isDirect && !lost {
+			direct[k.b.String()] = append(direct[k.b.String()], k)
+		}
 		switch {
 		case st == csEnded && now.Sub(ended) > endedKeep:
 			s.mu.Lock()
@@ -588,8 +671,19 @@ func (s *Server) callsSweep() {
 				to.event("call_rejected", obj{"call_id": k.id, "error": "timeout"})
 			}
 			s.endCall(k, "timeout", "server", true)
-		case st == csAccepted && s.relay.idle(k):
+		case st == csAccepted && isDirect && lost:
+			s.endCall(k, "transport_lost", "server", false) // direct, and neither side here for directLostKeep
+		case st == csAccepted && !isDirect && s.relay.idle(k):
 			s.endCall(k, "idle", "server", false)
+		}
+	}
+	for _, ks := range direct {
+		if len(ks) <= callsPerNode {
+			continue
+		}
+		sort.Slice(ks, func(i, j int) bool { return ks[i].start.Before(ks[j].start) })
+		for _, k := range ks[:len(ks)-callsPerNode] {
+			s.endCall(k, "forgotten", "server", false)
 		}
 	}
 }

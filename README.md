@@ -152,7 +152,9 @@ share codes only when an account is its owner; ycode's design),
 tier), `--redirect ID` (every login is told to move to server `ID`;
 maintenance and tests), `--signup off|invite|open` (the first value; the
 console's setting wins after that), `--relay-capacity N` (sessions the
-platform's own relay takes before calls go to the relay servers). Set `YCODE_PLATFORM_DEBUG=1` to log every relayed
+platform's own relay takes before calls go to the relay servers). Tests only: `--test-one-host` (security.md 11.1's
+`test_one_host`: the nodes on this host, loopback candidates count as LAN ones) and `--test-probe-e3 ADDR` (a third
+probe endpoint on this host, so that the nodes measure their mapping). Set `YCODE_PLATFORM_DEBUG=1` to log every relayed
 datagram.
 
 ### The web pages
@@ -291,7 +293,7 @@ Against libnpf 0.9.28's protocol (`docs/protocol/signaling.md`,
   (bursts of twice that); anything else is dropped unanswered. No E3 (another
   server's IP) yet: a host whose E1 and E2 mappings are the same has mapping
   `UNKNOWN`. `nat_report` keeps the profile, and `pub_ip` counts as seen when
-  its `pub_proof` checks (nothing uses that yet).
+  its `pub_proof` checks (hole punching uses it).
 - **Enrolment** (`enroll`, one model `ycode`): the vendor chain (vendor issuer
   intermediate → vendor certificate → model certificate) and the
   registration, both signatures over the handshake hash, the hardware
@@ -306,9 +308,25 @@ Against libnpf 0.9.28's protocol (`docs/protocol/signaling.md`,
 - **Calls**: `call` → `incoming` → `call_accepted` / `call_rejected`, the
   handshake carried (`hs`, `cpace`, `handshake` step 3, at most 8 messages of
   512 bytes), `handshake_done`, `call_established`, `call_end` / `call_ended`,
-  the 20 s answer limit, call records. No hole punching: no `punch_start`,
-  candidates not passed on, so sessions stay on the relay (a session moved to
-  the WS relay comes back to the UDP relay once the NAT probe says UDP works). `grant_get` and `auth: grant` are refused (no hosted trust).
+  the 20 s answer limit, call records. `grant_get` and `auth: grant` are refused (no hosted trust). A session moved to
+  the WS relay comes back to the UDP relay once the NAT probe says UDP works.
+- **Hole punching** (`punchaddr.go`, `punchplan.go`, `punchsched.go`, `punch.go`; libnpf nat-traversal.md 4.5, 7, 9):
+  each side's candidates (`call`, the `incoming` answer, `punch_update`, `punch_request`'s answers) pass the entry
+  check and go to the other side filtered for the call (`incoming.cand`, `call_accepted.cand`, `punch_start`'s
+  `peer.cand`): an IP the platform saw the side at (signaling, its relay bind R, its spare's R, a proven `pub_ip`) of
+  any type, private and CGNAT ones only between sides sharing a seen IP, never other public IPv4 or the platform's own;
+  the side's srflx is where the relay saw it bind (R; `punch_info{cand}` when it comes or moves in a round). The
+  planner knows the whole decision table (7.1, S1 by filtering, UNKNOWN as hard, the same public IP's host4 round,
+  S0 for IPv6); **this version runs S1 and S0** (no `start_at` unless a side has `lead`): a call the table gives
+  S2, S3, S4 or S2B stays on the relay, its record saying `deferred:<strategy>`; `skip: no_strategy` where nothing
+  works. The scheduler is section 9's table (backoff 10 s, 30 s, 1 min, 2 min, every 3 min; 10 counted rounds and
+  14 not; `punch_request` to the callee before each round after the first, 2 s apart; `busy`, `early`, `path_lost`,
+  `network`, `peer_silent` / `peer_back`, the WS relay and `udp_back`). `punch_info` from a node: only `{round,
+  port}` goes on, made again. After 30 s direct the caller's `relay_release` frees both allocations; a lost direct
+  path then gets a new pair (`relay_switch{mode: udp}`). The call record has `rounds` (`n`, `s`, `r`, `ms`, `path`,
+  at most 32), `p2p`, `p2p_at`, `punch` (why the rounds stopped), `relay_off` and the final `path` (`p2p` /
+  `relay`). Not yet (step 4): S2, S3, S4, S2B, `seen`'s port ranges (kept per call), the caller's hard-side
+  spacing; R of allocations on relay servers (they do not report binds).
 - **Relays**: per side allocations made before the `incoming` (the caller's in
   the call's reply); the UDP relay (`RELAY_BIND` with the cookie challenge,
   `kseq` replay protection, the bind rate limit, `RELAY_DATA` headers
@@ -334,8 +352,9 @@ The web pages (above): accounts made by sign-up or in the console as well, an
 account's `admin`, `disabled`, `pending` and unverified (refused at every
 login, signaling included); plans and quotas, claim codes, relay servers.
 
-Not implemented (later): UDP signaling carriage, hole punching (and E3, the
-NAT probe on a second IP), payment (plans are set by an admin), multiple signaling servers, hosted trust
+Not implemented (later): UDP signaling carriage, hole punching's hard-side strategies (S2, S3, S4, S2B) and E3 (the
+NAT probe on a second IP: until then most real pairs have a side with mapping `UNKNOWN`, planned as hard, so they stay
+on the relay), payment (plans are set by an admin), multiple signaling servers, hosted trust
 (`grant`), terminal approval and primary devices, device lists and binding,
 public mappings, hosted services, `node_enroll`.
 
@@ -359,7 +378,12 @@ with the pinned key (IK); the device restarts and calls again without a
 password; the host makes a share code, a second device resolves it and pairs
 with it; a device without UDP goes through the WS relay bridged to the host's
 UDP allocation; a device whose UDP relay is unreachable moves to the WS relay
-with `relay_switch`. Variants: `E2E_RELAY=ws` (no UDP relay at all),
+with `relay_switch`; every call there stays on the relay (no E3: the mapping
+`UNKNOWN`). Then the platform starts again with `--test-one-host` and
+`--test-probe-e3` (a third probe port on 127.0.0.1): a host and a device with
+libnpf's `test_one_host` measure EIM, get an S1 round, go direct (P2P), keep
+going after the caller's `relay_release` 30 s later, and the call record has
+the round (`E2E_P2P=0` skips this part). Variants: `E2E_RELAY=ws` (no UDP relay at all),
 `E2E_ACCOUNT=` (no account: share codes then allowed without an owner),
 `E2E_RACE=1` (the server built with the race detector), `E2E_LOG=1`
 (libnpf's log lines).

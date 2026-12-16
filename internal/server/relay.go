@@ -146,7 +146,10 @@ type Relay struct {
 	probeCap int        // the load a probe answers with is of this many sessions
 
 	nat        *natProbe  // natprobe.go: the NAT probe server (E1 on these sockets, E2 on probeSocks); nil none
-	probeSocks []*udpSock // E2's
+	probeSocks []*udpSock // E2's (and the tests' E3)
+	// onBound: a call's allocation bound from a new address (its side's R, nat-traversal.md 4.5); called on its
+	// own goroutine (r.mu is held where it is seen)
+	onBound func(k *Call, side int, addr *net.UDPAddr)
 }
 
 func newRelay(s *Server) *Relay {
@@ -676,6 +679,10 @@ func (r *Relay) bind(a *Alloc, p *npf.Pkt, f *udpFrom, reqLen int) {
 	if isCur || r.cookieOK(a, f.addr, p.Body[:8]) {
 		if !isCur {
 			out = 2 // MOVED
+			if a.call != nil && !a.spare && r.onBound != nil {
+				ad := *f.addr
+				go r.onBound(a.call, a.side, &ad)
+			}
 		}
 		a.cur = f
 		state = 1

@@ -16,7 +16,7 @@ import (
 // NAT probing (nat-traversal.md 4.1, 4.2, 6.4; ycode platform.md PN1, PN3, PN4):
 //   - E1 is the UDP relay's first public address: the relay's own socket, a packet the relay does not claim (its
 //     RELAY_DATA and control packets authenticate under an allocation's key) and of a probe's length is tried as a
-//     probe. E2 is the same IP on --probe-udp (a socket of its own, probes only). No E3 yet: the mapping of a node
+//     probe. E2 is the same IP on --probe-udp (a socket of its own, probes only). No E3 yet (but the tests' --test-probe-e3): the mapping of a node
 //     whose M1 = M2 stays UNKNOWN (libnpf: treated as a hard side).
 //   - a request opens under the day's probe_key (today's, yesterday's; tomorrow's in the last minute of a day: a
 //     clock a little ahead), carries a ticket we signed, a ts_ms within 60 s; anything else is dropped unanswered.
@@ -256,6 +256,9 @@ func (s *Server) probeEndpoints() []string {
 	eps := []string{s.keys.RelayUDP[0]}
 	if s.probePort != 0 {
 		eps = append(eps, net.JoinHostPort(h, strconv.Itoa(s.probePort)))
+		if s.probeE3 != 0 { // tests: E3 on this host (relay nodes give it otherwise: step 2)
+			eps = append(eps, net.JoinHostPort(h, strconv.Itoa(s.probeE3)))
+		}
 	}
 	return eps
 }

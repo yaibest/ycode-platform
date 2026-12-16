@@ -268,6 +268,15 @@ type CallRecord struct {
 	BillTo    string   `json:"bill_to,omitempty"` // the account its relayed bytes count on
 	Up        int64    `json:"up"`
 	Down      int64    `json:"down"`
+	// hole punching (punch.go): the rounds sent (at most roundsKept; RoundsCut past it), the first direct path (the
+	// peer address the reporting side saw, when), why the rounds stopped, and the path at the end (p2p, relay)
+	Rounds    []RoundRecord `json:"rounds,omitempty"`
+	RoundsCut bool          `json:"rounds_cut,omitempty"`
+	P2P       string        `json:"p2p,omitempty"`
+	P2PAt     int64         `json:"p2p_at,omitempty"`
+	Punch     string        `json:"punch,omitempty"`
+	RelayOff  int64         `json:"relay_off,omitempty"` // relay_release: both allocations freed (direct for 30 s)
+	Path      string        `json:"path,omitempty"`
 }
 
 func (s *Store) Record(r *CallRecord) {

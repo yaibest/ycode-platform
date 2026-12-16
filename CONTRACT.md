@@ -179,11 +179,16 @@ o.overrides = "remote_admin = off\n";
    Only matters for ycode's own tests that use these switches.
 3. **Owner on the host needs `by_login`** (section 2), or the platform's
    `--share-needs-owner=false`.
-4. **No hole punching yet**: every session is relayed (UDP relay, WS relay as
-   fallback). The NAT probe is there (`welcome`'s `ticket`, `probe_keys`,
-   `probe`: E1 on the UDP relay's port, E2 on `--probe-udp`; no E3), so a node's
-   profile is `udp=1` with its allocation and filtering, the mapping `UNKNOWN`
-   while there is no second server. E1 shares the UDP relay's address: an
+4. **Hole punching: S1 and S0 only** (ycode plan 16 step 3). The platform
+   passes each side's candidates on, filtered for the call, and plans every
+   round (nat-traversal.md 7.1 and 9); it runs S1 (and S0's IPv6, and a host4
+   round for the same public IP), and a call that the table gives S2, S3, S4
+   or S2B stays on the relay (`deferred:<strategy>` in its record) until step
+   4. The NAT probe has no E3 yet (E1 on the UDP relay's port, E2 on
+   `--probe-udp`), so a node's mapping is `UNKNOWN` (planned as hard) and most
+   real pairs are deferred; a node on a public IP or with a router mapping
+   (`open`, `mapped`) and the same-public-IP case go direct. E1 shares the UDP
+   relay's address: an
    unpatched libnpf 0.9.28 hands every datagram from a probe endpoint's
    address to a running probe (`npf_natprobe_input` returns 1 also for what is
    not a `BIND_RESP`), so while a node measures its NAT (login, a network
@@ -191,7 +196,7 @@ o.overrides = "remote_admin = off\n";
    are lost and AnLiu sends them again. ycode's libnpf has the fix (its
    `patches/0005-natprobe-input-only-bind-resp.patch`); the e2e builds that
    copy. Relay traffic is not limited (one free tier); `calls.jsonl`
-   records the bytes.
+   records the bytes and the rounds.
 5. **No UDP signaling**: the server list has no `udp`, so libnpf uses WSS only
    (its documented fallback; `npf_node_udp_sig` then reports `off`).
 6. Clients without an account get relays here (libnpf's author's platform
