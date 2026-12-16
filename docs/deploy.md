@@ -21,7 +21,7 @@ read, whatever its certificate.
 |---|---|---|
 | System | Linux (amd64 or arm64) with systemd, or with Docker (the installer can install Docker) | the same |
 | Ports | TCP 443 (web, signaling, the WS relay), UDP 3478 (the UDP relay) | TCP 443, UDP 3478 (any others will do) |
-| A name | a domain pointing at it (for a Let's Encrypt certificate), or a WAF or reverse proxy in front, or your own certificate; an IP and a self-signed certificate for a test | an IP or a name, no certificate needed |
+| A name | a domain pointing at it (for a Let's Encrypt certificate), or a reverse proxy in front (of any kind), or your own certificate; an IP and a self-signed certificate for a test | an IP or a name, no certificate needed |
 
 Open the ports in the firewall and in your cloud provider's security group:
 
@@ -77,10 +77,10 @@ The wizard asks:
    - *My domain, a certificate from Let's Encrypt*: the domain must already point at this server, and TCP 443 must
      be reachable from the internet (Let's Encrypt checks on that port: `tls-alpn-01`, no port 80 needed). The
      certificate renews itself.
-   - *Behind my WAF or reverse proxy*: the WAF or proxy has the certificate and gives HTTPS; the platform listens
-     in plain HTTP on a local port (8080 by default). Then: *SafeLine* (or another WAF with a console), *nginx on
-     this machine* (the installer writes and checks its site), or *another proxy*. See
-     [Behind a WAF or reverse proxy](#behind-a-waf-or-reverse-proxy).
+   - *Behind a reverse proxy*: any kind (nginx, Caddy, Traefik, a WAF, a load balancer, a CDN). It has the
+     certificate and gives HTTPS; the platform listens in plain HTTP on a local port (8080 by default). When nginx
+     is installed on this machine, the wizard offers to write its site. See
+     [Behind a reverse proxy](#behind-a-reverse-proxy).
    - *My own certificate files*: a PEM certificate (the full chain) and its key. They are copied into the data
      folder (a container: `/etc/ycode-platform/tls`, mounted read-only).
    - *A test: a self-signed certificate*: an IP address is enough. Browsers warn; YCode takes it by the platform's
@@ -164,11 +164,12 @@ The same script takes options. Nothing is asked when options are given (CI, Ansi
 `--port` and `--udp-port` are the public ports. `--image-tag` and `--image-repo` pick other images. `--help` lists
 all the options.
 
-## Behind a WAF or reverse proxy
+## Behind a reverse proxy
 
-The WAF or proxy gives HTTPS on 443 and forwards everything to the platform's local port in plain HTTP, WebSocket
-upgrades included: `/sig` (signaling), `/relay` (the WS relay), `/node` (relay servers). UDP 3478 goes to the
-platform directly, never through the proxy.
+Any reverse proxy can be in front: nginx, Caddy, Traefik, HAProxy, a WAF, a cloud load balancer, a CDN. The
+platform only needs it to do a few things. The proxy has the certificate and serves HTTPS on 443, and forwards
+everything to the platform's local port in plain HTTP, WebSocket upgrades included: `/sig` (signaling), `/relay`
+(the WS relay), `/node` (relay servers). UDP 3478 goes to the platform directly, never through the proxy.
 
 What the platform does behind one (`serve --behind-proxy`):
 
@@ -177,45 +178,42 @@ What the platform does behind one (`serve --behind-proxy`):
   client is the rightmost address that is not a proxy of yours. Anything a client writes into the header itself is
   further left and ignored. Without a trusted proxy every client would look like the proxy: limits per IP would
   count everyone together, and relay servers could not tell their address.
-- The installer's defaults: listen on `127.0.0.1:8080` and trust `127.0.0.1` when the proxy is on this machine
-  (plus Docker's bridge networks `172.16.0.0/12` for a container, since connections reach it through Docker);
-  `--bind 0.0.0.0 --trust-proxy <its IP>` when it is elsewhere. Then firewall the local port so only the proxy
-  reaches it.
+- The installer's defaults:
+  - the proxy on this machine: listen on `127.0.0.1:8080` and trust `127.0.0.1`. A container also trusts Docker's
+    bridge networks `172.16.0.0/12`, since connections reach it through Docker;
+  - the proxy elsewhere: `--bind 0.0.0.0 --trust-proxy <its IP>`. Then firewall the local port so only the proxy
+    reaches it.
 
-**After installing, the wizard checks it from outside**, the way YCode and a browser reach it: the web page, the
-config YCode fetches, a WebSocket upgrade on `/sig` (it must answer `101`), and whether the client's address comes
-through. With SafeLine or another proxy it waits until you have set it up (Enter to check, `s` to skip). With
-nginx it checks at once.
+### What the proxy must do
 
-### SafeLine (雷池) or another WAF
+The installer prints this list with your addresses filled in:
 
-The installer prints these steps with your addresses filled in:
-
-1. **Add a protected site** (SafeLine: 防护应用 › 添加应用): your domain, port 443, HTTPS with its certificate.
-2. **Upstream** (上游服务器): `http://127.0.0.1:8080` (the platform on this machine), or this machine's address.
-3. **Let YCode's paths through.** Add an allow rule (whitelist) for these paths, with no bot checks, challenges,
-   dynamic protection or rate limits. They are YCode's and relay servers' encrypted WebSocket and API calls. They
-   are not browsers, so they cannot answer a challenge:
+1. **A site** for your domain with its certificate (HTTPS), everything forwarded to `http://127.0.0.1:8080`.
+2. **WebSocket upgrades passed** and kept open: an idle timeout of an hour, not a minute.
+3. **The client's address in `X-Forwarded-For`.**
+4. **If the proxy also protects** (a WAF, bot checks, challenges, rate limits, a CDN's security rules): let these
+   paths through. They are YCode's and relay servers' encrypted WebSocket and API calls; they are not browsers, so
+   they cannot answer a challenge:
    `/sig`, `/relay`, `/node`, `/.well-known/ycode-platform.json`, `/api/link/`, `/api/whoami`, `/install.sh`,
-   `/install/`, `/healthz`. The web pages (`/`, `/app`, `/admin` and the rest of `/api/`) can keep their
-   protection.
-4. **WebSocket on**, the idle timeout long (an hour); the client's address passed in `X-Forwarded-For` (the
-   installer's check shows whether it comes through).
-5. **UDP 3478** to this machine directly (a WAF does not carry UDP).
+   `/install/`, `/healthz`. The web pages (`/`, `/app`, `/admin` and the rest of `/api/`) can keep their protection.
+5. **UDP 3478** to this machine directly: a reverse proxy does not carry it.
 
-SafeLine on the same machine reaches the platform at `127.0.0.1:8080`, as a service or as a container.
+**After installing, the wizard checks it from outside**, the way YCode and a browser reach it:
 
-### nginx on this machine
+- the web page;
+- the config YCode fetches;
+- a WebSocket upgrade on `/sig` (it must answer `101`);
+- whether the client's address comes through.
 
-Choose *nginx on this machine* in the wizard (or add `--nginx --cert C --key K`). The installer:
+Set the proxy up, then press Enter to check (`s` skips). Each check that fails says what to look at.
 
-1. writes `/etc/nginx/conf.d/ycode-platform.conf` (or `sites-available` plus a link), backing up a file already
-   there;
-2. checks it with `nginx -t`. If nginx refuses it, the file is set aside as `.failed` and nothing else in nginx
-   changes;
-3. reloads nginx and runs the check.
+### Examples
 
-The site it writes:
+**nginx.** When nginx is installed on this machine and the proxy is local, the wizard offers to write its site
+(or `--nginx --cert C --key K` without questions). It writes `/etc/nginx/conf.d/ycode-platform.conf` (or
+`sites-available` plus a link), backing up a file already there. It checks the file with `nginx -t` before a
+reload; if nginx refuses it, the file is set aside as `.failed` and nothing else in nginx changes. Then it checks
+through it at once. The site, to write yourself as well:
 
 ```nginx
 map $http_upgrade $ycode_connection_upgrade { default upgrade; '' close; }
@@ -242,9 +240,7 @@ server {
 }
 ```
 
-### Caddy and others
-
-Caddy (it passes WebSocket and sets `X-Forwarded-For` by itself):
+**Caddy** (it passes WebSocket and sets `X-Forwarded-For` by itself):
 
 ```
 plat.example.com {
@@ -252,15 +248,11 @@ plat.example.com {
 }
 ```
 
-Any other proxy or load balancer needs the same four things:
+**A WAF with a console**: add the site and its certificate, set the upstream to the platform's address, turn
+WebSocket on with a long timeout, and add an allow rule for the paths in step 4.
 
-- HTTPS with a certificate, forwarding everything;
-- WebSocket upgrades passed and kept open;
-- `X-Forwarded-For` set;
-- no challenges on YCode's paths.
-
-Behind Cloudflare, trust Cloudflare's address ranges with `--trust-proxy` (or put a proxy of yours in between), and
-keep UDP 3478 on an address that Cloudflare does not proxy.
+**A CDN** (such as Cloudflare): trust its address ranges with `--trust-proxy`, or put a proxy of yours in between.
+Keep UDP 3478 on an address the CDN does not proxy.
 
 ## With Docker
 

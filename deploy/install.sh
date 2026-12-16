@@ -11,7 +11,7 @@
 #   without questions (options given):
 #   the platform, a certificate of its own (Let's Encrypt, renewed by itself):
 #     ... | sudo sh -s -- --domain plat.example.com --admin you@example.com
-#   behind a TLS-terminating proxy or WAF on this machine (SafeLine, nginx, Caddy): plain HTTP on 127.0.0.1:8080,
+#   behind a reverse proxy on this machine (any: nginx, Caddy, Traefik, a WAF ...): plain HTTP on 127.0.0.1:8080,
 #   the proxy's X-Forwarded-For believed:
 #     ... | sudo sh -s -- --public plat.example.com --behind-proxy [--listen-port 8080] [--trust-proxy 127.0.0.1]
 #     ... add --nginx --cert C.pem --key K.pem      to write this machine's nginx site too (the certificate is nginx's)
@@ -45,7 +45,6 @@ die() { printf 'install: %s\n' "$*" >&2; exit 1; }
 mode=platform; domain=''; public=''; cert=''; key=''; proxy=0; admin=''; name='ycode platform'
 port=443; udp=3478; token=''; control=''; base=''; insecure=0; uninstall=0; region=''; extra=''
 update=0; interactive=0; lang=''; devtls=0; lport=''; bind=''; trust=''; method=linux; tag=''; nginx=0
-waf=''          # (the wizard: safeline, nginx, other: what it says to do after installing)
 [ $# = 0 ] && interactive=2   # (no options: the wizard when there is a terminal to ask on)
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -207,18 +206,10 @@ wizard_platform() {
     step "$(T "How browsers and YCode reach it" "访问方式")"
     choose how "$(T "Its certificate:" "证书：")" 1 \
         "$(T "My domain, a certificate from Let's Encrypt (automatic; the name must point here, TCP 443 open)" "我的域名，自动申请 Let's Encrypt 证书（域名要解析到这台机器，开放 TCP 443）")" \
-        "$(T "Behind my WAF or reverse proxy (SafeLine, nginx, Caddy, ...: it has the certificate)" "放在 WAF 或反向代理后面（雷池、nginx、Caddy 等：证书在它那里）")" \
+        "$(T "Behind a reverse proxy (any kind: nginx, Caddy, Traefik, a WAF, a load balancer ...; it has the certificate)" "放在反向代理后面（任何一种：nginx、Caddy、Traefik、WAF、负载均衡等；证书在它那里）")" \
         "$(T "My own certificate files (PEM)" "使用我自己的证书文件（PEM）")" \
         "$(T "A test: a self-signed certificate (an IP address is fine; browsers warn)" "测试：自签名证书（可以只用 IP；浏览器会警告）")"
-    if [ "$how" = 2 ]; then
-        choose pk "$(T "In front of it:" "前面是：")" 1 \
-            "$(T "SafeLine WAF (or another WAF with a console: I add the site there)" "雷池 WAF（或别的有控制台的 WAF：我在那里添加站点）")" \
-            "$(T "nginx on this machine (the installer writes its site)" "这台机器上的 nginx（安装程序写好站点配置）")" \
-            "$(T "Another proxy (Caddy, Traefik, a load balancer, Cloudflare ...)" "其他代理（Caddy、Traefik、负载均衡、Cloudflare 等）")"
-        case $pk in 1) waf=safeline ;; 2) waf=nginx; nginx=1 ;; 3) waf=other ;; esac
-        proxy=1
-        [ $nginx = 1 ] && ! command -v nginx >/dev/null 2>&1 && die "$(T "nginx is not installed here: install it first (apt install nginx), or choose another option" "这台机器没有 nginx：先安装（apt install nginx），或选别的方式")"
-    fi
+    [ "$how" = 2 ] && proxy=1
     step "$(T "Its address and ports" "地址和端口")"
     case $how in
         1) ask_until domain "$(T "The domain" "域名")" "" valid_host "$(T "a host name such as plat.example.com" "请输入域名，例如 plat.example.com")"
@@ -229,15 +220,18 @@ wizard_platform() {
            public=$(bare_host "$public"); public=${public%%:*}
            ask_port port "$(T "The proxy's public HTTPS port" "代理对外的 HTTPS 端口")" 443
            ask_port lport "$(T "The local port the proxy forwards to (plain HTTP and WebSocket)" "代理转发到的本机端口（明文 HTTP 和 WebSocket）")" 8080
-           if [ "$waf" = nginx ] || yesno "$(T "Is the proxy on this machine?" "代理就在这台机器上吗？")" y; then
+           if yesno "$(T "Is the proxy on this machine?" "代理就在这台机器上吗？")" y; then
                bind=127.0.0.1; trust=127.0.0.1,::1
                [ $method = docker ] && trust="$trust,172.16.0.0/12"   # (into a container the connection comes from Docker's bridge)
+               if command -v nginx >/dev/null 2>&1; then   # (a convenience: the proxy here is nginx and it may write its site)
+                   yesno "$(T "nginx is installed here: write its site for the platform (checked with nginx -t first)? No: you set up your proxy yourself" "这台机器装了 nginx：要帮你写好它的站点配置吗（先用 nginx -t 检查）？选否：你自己配置代理")" n && nginx=1
+               fi
            else
                ask_until pip "$(T "The proxy's IP address (as this machine sees it)" "代理的 IP 地址（这台机器看到的）")" "" valid_ip "$(T "an IP address" "请输入 IP 地址")"
                bind=0.0.0.0; trust=$pip
                warn "$(T "TCP $lport is then open on every address: let only $pip reach it (the firewall)" "这样 TCP $lport 在所有地址上监听：请用防火墙只允许 $pip 访问")"
            fi
-           if [ "$waf" = nginx ]; then
+           if [ $nginx = 1 ]; then
                ask_file cert "$(T "The certificate for $public, for nginx (PEM, the full chain)" "$public 的证书，给 nginx 用（PEM，完整链）")"
                ask_file key "$(T "Its key file (PEM)" "私钥文件（PEM）")"
            fi ;;
@@ -288,9 +282,8 @@ wizard_platform() {
 }
 
 proxy_name() {   # the proxy in front, for a person
-    if [ "$waf" = safeline ]; then T "your WAF (SafeLine)" "你的 WAF（雷池）"
-    elif [ "$waf" = nginx ]; then printf 'nginx (%s)' "$cert"
-    else T "your proxy" "你的代理"; fi
+    if [ $nginx = 1 ]; then printf '%s (%s)' "$(T "this machine's nginx, its site written" "这台机器的 nginx，写好站点配置")" "$cert"
+    else T "your reverse proxy" "你的反向代理"; fi
 }
 
 wizard_relay() {
@@ -368,7 +361,6 @@ if [ $interactive = 1 ]; then
 fi
 
 unit=ycode-platform; [ $mode = relay ] && unit=ycode-relay
-[ $nginx = 1 ] && [ -z "$waf" ] && waf=nginx
 if [ $proxy = 1 ]; then   # (the defaults behind a proxy: on this machine, its X-Forwarded-For believed)
     [ -n "$lport" ] || lport=8080
     [ -n "$bind" ] || bind=127.0.0.1
@@ -572,26 +564,19 @@ EOF
 }
 
 # ---- through the proxy: what it must do, then checked from outside ----
-proxy_steps() {
+proxy_steps() {   # what any reverse proxy in front must do (nginx written by us: done already)
+    [ $nginx = 1 ] && return 0
     addr=https://$public$([ "$port" = 443 ] || printf ':%s' "$port")
     up=http://$([ "$bind" = 0.0.0.0 ] && printf '%s' "$(T "THIS-MACHINE" "本机地址")" || printf '127.0.0.1'):$lport
     say ""
-    if [ "$waf" = safeline ]; then
-        say "$(T "In SafeLine's console (or your WAF's):" "在雷池的控制台里（其他 WAF 同理）：")"
-        say "  1. $(T "Add a protected site (防护应用 › 添加应用): domain $public, port $port, HTTPS with its certificate" "防护应用 › 添加应用：域名 $public，端口 $port，HTTPS，配好证书")"
-        say "  2. $(T "Upstream (上游服务器): $up" "上游服务器：$up")"
-        say "  3. $(T "Let these paths through without bot checks or challenges, as an allow rule (they are YCode's and relay servers' encrypted WebSocket and API calls, not browsers):" "给下面这些路径加一条放行（白名单）规则，不做人机验证、动态防护、频率限制（它们是 YCode 和中转服务器的加密 WebSocket 和接口调用，不是浏览器）：")"
-        say "     /sig  /relay  /node  /.well-known/ycode-platform.json  /api/link/  /api/whoami  /install.sh  /install/  /healthz"
-        say "  4. $(T "WebSocket on, the idle timeout long (an hour); the client's address passed in X-Forwarded-For (the check below shows whether it is)" "开启 WebSocket，空闲超时设长一点（一小时）；客户端地址要经 X-Forwarded-For 传给上游（下面的检查会显示是否传过来了）")"
-        say "  5. $(T "UDP $udp is not for the WAF: open it to this machine directly" "UDP $udp 不经过 WAF：直接对这台机器开放")"
-    elif [ "$waf" != nginx ]; then
-        say "$(T "Your proxy must:" "你的代理需要：")"
-        say "  - $(T "serve https $addr with a certificate, and forward everything to $up" "用证书提供 $addr 的 HTTPS，把所有请求转发到 $up")"
-        say "  - $(T "pass WebSocket upgrades (/sig, /relay, /node) and keep them open (an hour)" "转发 WebSocket 升级（/sig、/relay、/node），并保持连接（一小时）")"
-        say "  - $(T "set X-Forwarded-For (the platform believes it from $trust)" "设置 X-Forwarded-For（平台只信任来自 $trust 的）")"
-        say "  - $(T "not challenge YCode's calls (no bot checks on /sig /relay /node /api/link/ /.well-known/)" "不要对 YCode 的请求做人机验证（/sig /relay /node /api/link/ /.well-known/）")"
-        say "  - $(T "UDP $udp goes to this machine directly, not through the proxy" "UDP $udp 直接到这台机器，不经过代理")"
-    fi
+    say "$(T "Now set up your reverse proxy (whatever it is):" "现在配置你的反向代理（不管是哪一种）：")"
+    say "  1. $(T "a site for $addr with its certificate (HTTPS), everything forwarded to $up" "给 $addr 建一个站点，配好证书（HTTPS），所有请求转发到 $up")"
+    say "  2. $(T "WebSocket upgrades passed (/sig signaling, /relay the WS relay, /node relay servers) and kept open: an idle timeout of an hour, not a minute" "转发 WebSocket 升级（/sig 信令、/relay WS 中转、/node 中转服务器）并保持连接：空闲超时设成一小时，不要一分钟")"
+    say "  3. $(T "the client's address in X-Forwarded-For (the platform believes it only from $trust)" "把客户端地址放进 X-Forwarded-For（平台只信任来自 $trust 的）")"
+    say "  4. $(T "if it protects too (a WAF, bot checks, challenges, rate limits): let these paths through, they are YCode's and relay servers' encrypted WebSocket and API calls, not browsers, and cannot answer a challenge:" "如果它还带防护（WAF、人机验证、挑战、频率限制）：放行下面这些路径。它们是 YCode 和中转服务器的加密 WebSocket 和接口调用，不是浏览器，答不了验证：")"
+    say "     /sig  /relay  /node  /.well-known/ycode-platform.json  /api/link/  /api/whoami  /install.sh  /install/  /healthz"
+    say "  5. $(T "UDP $udp to this machine directly: a reverse proxy does not carry it" "UDP $udp 直接到这台机器：反向代理不转 UDP")"
+    say "  $(T "(examples for nginx and Caddy: docs/deploy.md, \"Behind a reverse proxy\")" "（nginx、Caddy 的配置示例见 docs/deploy.zh-CN.md 的“放在反向代理后面”）")"
 }
 proxy_check() {   # through the proxy, as YCode and a browser reach it: true when all is well
     addr=https://$public$([ "$port" = 443 ] || printf ':%s' "$port"); ok=1

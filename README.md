@@ -19,9 +19,9 @@ The full guide, the platform and relay servers, Docker, a reverse proxy, updates
 [`docs/deploy.md`](docs/deploy.md) ([中文](docs/deploy.zh-CN.md)).
 
 Run with no options on a terminal, the script is a guided installer (English or 中文: what is installed here, then
-install the platform or a relay server as a Linux service or a Docker container, update or uninstall; behind a WAF
-such as SafeLine, this machine's nginx (its site written) or another proxy, checked from outside; each setting asked
-and checked, a summary to confirm):
+install the platform or a relay server as a Linux service or a Docker container, update or uninstall; behind any
+reverse proxy (what it must do printed, then checked from outside; this machine's nginx can have its site written);
+each setting asked and checked, a summary to confirm):
 
 ```sh
 curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/install.sh | sudo sh
@@ -123,7 +123,7 @@ is safe for ycode; `--cert FILE --key FILE` with a real certificate only makes t
 server look like an ordinary website. **The web pages need a real certificate**
 (browsers refuse a self-signed one): give `--domain NAME` (Let's Encrypt by
 ACME tls-alpn-01 on the same port, kept in `data/acme`), `--cert`/`--key`, or run
-`--behind-proxy` behind a proxy that has one (a WAF such as SafeLine, Caddy, nginx):
+`--behind-proxy` behind a reverse proxy that has one (any kind: nginx, Caddy, a WAF, a CDN):
 it listens in plain HTTP and the server list keeps `wss://` on the public port, the
 proxy terminating TLS. `--trust-proxy IP,CIDR` then names the proxies whose
 `X-Forwarded-For` tells the client's address (without it every client is the

@@ -65,7 +65,7 @@ curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/in
 1. **服务还是容器**。
 2. **访问方式**
    - *我的域名，自动申请 Let's Encrypt 证书*：域名要已经解析到这台服务器，而且公网能访问它的 TCP 443（Let's Encrypt 在这个端口上验证，用的是 `tls-alpn-01`，不需要 80 端口）。证书自动续期。
-   - *放在 WAF 或反向代理后面*：证书在 WAF / 代理那里，由它提供 HTTPS；平台在本机端口（默认 8080）上用明文 HTTP。接着选：*雷池*（或别的有控制台的 WAF）、*这台机器上的 nginx*（安装程序写好并检查站点配置）、*其他代理*。见[放在 WAF 或反向代理后面](#放在-waf-或反向代理后面)。
+   - *放在反向代理后面*：任何一种都行（nginx、Caddy、Traefik、WAF、负载均衡、CDN）。证书在代理那里，由它提供 HTTPS；平台在本机端口（默认 8080）上用明文 HTTP。这台机器装了 nginx 时，向导会问要不要替你写好站点配置。见[放在反向代理后面](#放在反向代理后面)。
    - *使用我自己的证书文件*：PEM 证书（完整链）和私钥，会复制进数据目录（容器：`/etc/ycode-platform/tls`，只读挂载）。
    - *测试：自签名证书*：只有 IP 也行。浏览器会警告；YCode 用平台链接导入（最后会打出来）。
 3. **地址和端口**：默认 TCP 443、UDP 3478。在代理后面时：对外的域名和 HTTPS 端口、本机端口、代理是不是在这台机器上。
@@ -135,9 +135,9 @@ curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/in
 
 `--port`、`--udp-port` 是对外的端口。`--image-tag`、`--image-repo` 换用别的镜像。`--help` 列出全部参数。
 
-## 放在 WAF 或反向代理后面
+## 放在反向代理后面
 
-WAF 或代理在 443 上提供 HTTPS，用明文 HTTP 把所有请求转给平台的本机端口，包括 WebSocket 升级：`/sig`（信令）、`/relay`（WS 中转）、`/node`（中转服务器）。UDP 3478 直接到平台，不经过代理。
+前面可以是任何一种反向代理：nginx、Caddy、Traefik、HAProxy、WAF、云负载均衡、CDN。平台只要它做到几件事：证书在代理那里，由它在 443 上提供 HTTPS；它用明文 HTTP 把所有请求转给平台的本机端口，包括 WebSocket 升级，即 `/sig`（信令）、`/relay`（WS 中转）、`/node`（中转服务器）。UDP 3478 直接到平台，不经过代理。
 
 平台在代理后面时（`serve --behind-proxy`）是这样工作的：
 
@@ -147,6 +147,17 @@ WAF 或代理在 443 上提供 HTTPS，用明文 HTTP 把所有请求转给平�
   - 代理在这台机器上：监听 `127.0.0.1:8080`，信任 `127.0.0.1`。装成容器时再加上 Docker 的网桥网段 `172.16.0.0/12`，因为连接要经过 Docker 才到容器。
   - 代理在别的机器上：用 `--bind 0.0.0.0 --trust-proxy <它的 IP>`，并用防火墙限定只有代理能访问这个本机端口。
 
+### 代理要做到什么
+
+安装程序会把下面这份清单和你的地址一起打印出来：
+
+1. **一个站点**：你的域名，配好证书（HTTPS），所有请求转发到 `http://127.0.0.1:8080`。
+2. **转发 WebSocket 升级**并保持连接：空闲超时设成一小时，不要一分钟。
+3. **把客户端地址放进 `X-Forwarded-For`**。
+4. **如果代理还带防护**（WAF、人机验证、挑战、频率限制、CDN 的安全规则）：放行下面这些路径。它们是 YCode 和中转服务器的加密 WebSocket 和接口调用，不是浏览器，答不了验证：
+   `/sig`、`/relay`、`/node`、`/.well-known/ycode-platform.json`、`/api/link/`、`/api/whoami`、`/install.sh`、`/install/`、`/healthz`。网页（`/`、`/app`、`/admin` 和 `/api/` 的其余部分）可以继续防护。
+5. **UDP 3478** 直接到这台机器：反向代理不转 UDP。
+
 **装好后向导会从外面检查一遍**，和 YCode、浏览器访问的方式一样：
 
 - 网页能不能打开；
@@ -154,30 +165,17 @@ WAF 或代理在 443 上提供 HTTPS，用明文 HTTP 把所有请求转给平�
 - `/sig` 上的 WebSocket 升级（必须返回 `101`）；
 - 客户端地址能不能传过来。
 
-用雷池或其他代理时，它等你配好再检查（回车检查，`s` 跳过）；用 nginx 时马上检查。
+配好代理后按回车检查（`s` 跳过）。哪一项没过，它会说该看哪里。
 
-### 雷池（SafeLine）或其他 WAF
+### 示例
 
-安装程序会把下面的步骤和你的地址一起打印出来：
-
-1. **添加防护站点**（雷池：防护应用 › 添加应用）：你的域名，端口 443，HTTPS，配好证书。
-2. **上游服务器**：`http://127.0.0.1:8080`（平台在这台机器上），或者这台机器的地址。
-3. **放行 YCode 的路径**：给下面这些路径加一条放行（白名单）规则，不做人机验证、挑战、动态防护、频率限制。它们是 YCode 和中转服务器的加密 WebSocket 和接口调用，不是浏览器，答不了验证：
-   `/sig`、`/relay`、`/node`、`/.well-known/ycode-platform.json`、`/api/link/`、`/api/whoami`、`/install.sh`、`/install/`、`/healthz`。网页（`/`、`/app`、`/admin` 和 `/api/` 的其余部分）可以继续防护。
-4. **开启 WebSocket**，空闲超时设长一点（一小时）；客户端地址要经 `X-Forwarded-For` 传给上游（安装程序的检查会显示是否传过来了）。
-5. **UDP 3478** 直接对这台机器开放（WAF 不转 UDP）。
-
-雷池和平台在同一台机器上时，上游填 `127.0.0.1:8080`，平台装成服务或容器都一样。
-
-### 这台机器上的 nginx
-
-在向导里选*这台机器上的 nginx*（或加 `--nginx --cert 证书 --key 私钥`）。安装程序会：
+**nginx**：这台机器装了 nginx、代理又在本机时，向导会问要不要替你写站点配置（不问问题时用 `--nginx --cert 证书 --key 私钥`）。它会：
 
 1. 写入 `/etc/nginx/conf.d/ycode-platform.conf`（或 `sites-available` 加链接）；那里已经有文件时先备份；
-2. 用 `nginx -t` 检查；nginx 不接受时，这份文件改名为 `.failed` 放在一边，nginx 的其他配置不动；
-3. 重新加载 nginx，然后做检查。
+2. 用 `nginx -t` 检查后才重新加载；nginx 不接受时，这份文件改名为 `.failed` 放在一边，nginx 的其他配置不动；
+3. 马上经它检查一遍。
 
-写入的配置：
+自己写也可以照这份：
 
 ```nginx
 map $http_upgrade $ycode_connection_upgrade { default upgrade; '' close; }
@@ -204,9 +202,7 @@ server {
 }
 ```
 
-### Caddy 和其他代理
-
-Caddy（它自己会转发 WebSocket、设置 `X-Forwarded-For`）：
+**Caddy**（它自己会转发 WebSocket、设置 `X-Forwarded-For`）：
 
 ```
 plat.example.com {
@@ -214,14 +210,9 @@ plat.example.com {
 }
 ```
 
-其他代理或负载均衡要做到同样四点：
+**有控制台的 WAF**：添加站点和证书，上游填平台的地址，开启 WebSocket 并把超时设长，再给第 4 步里的路径加一条放行规则。
 
-- 用证书提供 HTTPS，转发所有请求；
-- 转发 WebSocket 升级并保持连接；
-- 设置 `X-Forwarded-For`；
-- 不对 YCode 的路径做验证。
-
-放在 Cloudflare 后面时，用 `--trust-proxy` 信任 Cloudflare 的地址段（或者中间再放一层你自己的代理），UDP 3478 放在不经 Cloudflare 代理的地址上。
+**CDN**（例如 Cloudflare）：用 `--trust-proxy` 信任它的地址段，或者中间再放一层你自己的代理。UDP 3478 放在不经 CDN 代理的地址上。
 
 ## 用 Docker
 
