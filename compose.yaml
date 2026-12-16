@@ -2,7 +2,7 @@
 services:
   platform:
     build: .
-    image: ycode-platform
+    image: ghcr.io/yaibest/ycode-platform:latest   # (build: a local one under the same name)
     restart: unless-stopped
     ports:
       - "443:443/tcp"

@@ -50,6 +50,15 @@ The web pages: the users' at /, the console at /admin (an account with --admin).
 // version: the release's (deploy/build-release.sh: -ldflags "-X main.version=...")
 var version = "dev"
 
+// relayImage: the relay server's image the console names by default: a release's own on GHCR (the same version as this
+// platform), a local build's "ycode-platform" (its image runs a relay too)
+func relayImage() string {
+	if version == "dev" || version == "" {
+		return "ycode-platform"
+	}
+	return "ghcr.io/yaibest/ycode-relay:" + strings.TrimPrefix(version, "v")
+}
+
 // env: a flag's default from the environment (the container's and the systemd unit's settings)
 func env(name, def string) string {
 	if v := os.Getenv(name); v != "" {
@@ -183,7 +192,7 @@ func serve(args []string) {
 	fs.StringVar(&cfg.Domain, "domain", env("YCP_DOMAIN", ""), "a certificate for this name from Let's Encrypt, renewed by itself (YCP_DOMAIN; implies --public)")
 	fs.StringVar(&cfg.ACMEEmail, "acme-email", env("YCP_ACME_EMAIL", ""), "the Let's Encrypt account's contact (optional)")
 	fs.StringVar(&cfg.Admin, "admin", env("YCP_ADMIN", ""), "with no account yet: make this administrator, its password logged once (YCP_ADMIN)")
-	fs.StringVar(&cfg.Image, "image", env("YCP_IMAGE", "ycode-platform"), "the container image the console's relay command names")
+	fs.StringVar(&cfg.Image, "image", env("YCP_IMAGE", relayImage()), "the container image the console's relay command names")
 	fs.IntVar(&cfg.LocalRelayCap, "relay-capacity", 1000, "sessions this server relays itself when relay nodes are there to choose from (0: only the nodes)")
 	initFlags(fs, &o)
 	fs.Parse(args)

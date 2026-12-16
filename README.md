@@ -20,7 +20,7 @@ Encrypt, renewed by itself: the name must already point at this server, TCP 443
 open):
 
 ```sh
-curl -fsSL https://RELEASES/install.sh | sudo sh -s -- --domain plat.example.com --admin you@example.com
+curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/install.sh | sudo sh -s -- --domain plat.example.com --admin you@example.com
 ```
 
 It checks the release's signature (`SHA256SUMS` signed with Ed25519, the public
@@ -36,7 +36,8 @@ With Docker (`compose.yaml` the same):
 
 ```sh
 docker run -d --name ycode-platform --restart unless-stopped -v ycode-platform:/data \
-    -p 443:443 -p 3478:3478/udp -e YCP_DOMAIN=plat.example.com -e YCP_ADMIN=you@example.com IMAGE
+    -p 443:443 -p 3478:3478/udp -e YCP_DOMAIN=plat.example.com -e YCP_ADMIN=you@example.com \
+    ghcr.io/yaibest/ycode-platform:latest
 docker logs ycode-platform        # the first administrator's password, once
 ```
 
@@ -56,6 +57,20 @@ on a command line):
 ```sh
 curl -fsSL https://plat.example.com/install.sh | sudo sh -s -- relay --token ID.SECRET
 ```
+
+**Images** (linux/amd64 and linux/arm64, on GHCR): `ghcr.io/yaibest/ycode-platform`
+(the platform) and `ghcr.io/yaibest/ycode-relay` (a relay server: the same program,
+`relay` its default command; the console's docker line names it, the platform's
+own version, unless `--image`/`YCP_IMAGE` says another). Tags: `X.Y.Z`, `X.Y`,
+`latest` for a release, `main` and `sha-<commit>` for each push to main.
+
+**CI** (`.github/workflows/`): `ci.yml` on each push and pull request (gofmt,
+vet, the tests, the Linux builds; `web/dist` built again from `web/src` must come
+out the same; both images built, pushed on main). `release.yml` on a tag
+`vX.Y.Z` (`vX.Y.Z-rc.N` a prerelease): the tests, then `deploy/build-release.sh`
+with the secret `RELEASE_KEY` (the Ed25519 key, PEM) and a GitHub release of its
+files (the binaries, `SHA256SUMS`, `SHA256SUMS.sig`, `install.sh`), and the two
+images tagged with the version.
 
 **Releases**: `deploy/build-release.sh OUT VERSION KEY.pem BASE_URL` builds
 linux/amd64 and linux/arm64, `SHA256SUMS`, its signature, and the `install.sh`

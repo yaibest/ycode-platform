@@ -1,0 +1,99 @@
+# Each push and pull request: the Go code (gofmt, vet, tests), the web pages (web/dist is committed: built again from
+# web/src it must come out the same), and both container images built. A push to main also publishes the images to
+# GHCR as :main and :sha-<commit> (a release's tags come from release.yml).
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          bad=$(gofmt -l cmd internal deploy web/embed.go)
+          [ -z "$bad" ] || { echo "::error::not gofmt'ed: $bad"; exit 1; }
+      - run: go vet ./...
+      - run: go test ./... -count=1
+      - name: Linux builds
+        run: |
+          for arch in amd64 arm64; do
+            GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -trimpath -o /tmp/ycode-platform-$arch ./cmd/ycode-platform
+          done
+          /tmp/ycode-platform-amd64 version
+
+  web:   # web/dist is what go build embeds: it must be web/src's build
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.15.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm build
+      - name: web/dist up to date
+        run: |
+          git status --porcelain dist
+          git diff --stat --exit-code dist || { echo "::error::web/dist is not web/src's build: run pnpm build in web/ and commit dist"; exit 1; }
+          [ -z "$(git status --porcelain dist)" ] || { echo "::error::web/dist has files the build does not make, or lacks some"; exit 1; }
+
+  images:
+    needs: [go]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        image: [ycode-platform, ycode-relay]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+          tags: |
+            type=raw,value=main
+            type=sha,prefix=sha-
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: ${{ matrix.image == 'ycode-relay' && 'relay' || 'platform' }}
+          platforms: linux/amd64,linux/arm64
+          build-args: VERSION=main-${{ github.sha }}
+          push: ${{ github.event_name == 'push' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}

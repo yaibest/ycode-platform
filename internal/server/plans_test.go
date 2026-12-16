@@ -1028,7 +1028,7 @@ func TestPairTellsWS(t *testing.T) {
 	if w.peer != u || u.peer != w {
 		t.Fatal("not paired")
 	}
-	r.mu.Lock()   /* (the stand-in connection has no socket: not left for the relay's close) */
+	r.mu.Lock() /* (the stand-in connection has no socket: not left for the relay's close) */
 	w.wsc = nil
 	for h, a := range r.byHint {
 		if a == w || a == u {

@@ -1,0 +1,132 @@
+# A release: push a tag vX.Y.Z (or vX.Y.Z-rc.N, a prerelease). Tests, then:
+#   - the GitHub release: ycode-platform-linux-{amd64,arm64} (the same binary is the platform and a relay server:
+#     `ycode-platform relay ...`), SHA256SUMS signed with Ed25519 (SHA256SUMS.sig), and install.sh with this
+#     release's address and the key's public half (deploy/build-release.sh)
+#   - the images on GHCR, linux/amd64 and linux/arm64: ghcr.io/OWNER/ycode-platform and ghcr.io/OWNER/ycode-relay,
+#     tagged X.Y.Z, X.Y and latest (a prerelease only X.Y.Z-rc.N)
+#
+# Secret RELEASE_KEY: the Ed25519 release key, PEM (openssl genpkey -algorithm ed25519): without it no release is made
+# (install.sh checks the downloads with its public half).
+name: release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - id: v
+        run: |
+          V=${GITHUB_REF_NAME#v}
+          echo "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || { echo "::error::tag $GITHUB_REF_NAME is not vX.Y.Z[-pre]"; exit 1; }
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          case "$V" in *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;; *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;; esac
+      - run: go vet ./...
+      - run: go test ./... -count=1
+
+  binaries:
+    needs: check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      HAS_KEY: ${{ secrets.RELEASE_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: The release key
+        run: |
+          [ "$HAS_KEY" = true ] || { echo "::error::no RELEASE_KEY secret: install.sh could not check the downloads"; exit 1; }
+          umask 077
+          printf '%s\n' "$RELEASE_KEY" > "$RUNNER_TEMP/release.pem"
+        env:
+          RELEASE_KEY: ${{ secrets.RELEASE_KEY }}
+      - name: Build, sum and sign
+        run: |
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          deploy/build-release.sh dist "$VERSION" "$RUNNER_TEMP/release.pem" "$base"
+          rm -f "$RUNNER_TEMP/release.pem"
+          ./dist/ycode-platform-linux-amd64 version
+          ls -l dist
+      - name: The release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRE: ${{ needs.check.outputs.prerelease }}
+        run: |
+          owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr A-Z a-z)
+          cat > notes.md <<NOTES
+          ## Install
+
+          The platform, on Linux with systemd (a certificate from Let's Encrypt):
+
+          \`\`\`sh
+          curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/install.sh | sudo sh -s -- --domain plat.example.com --admin you@example.com
+          \`\`\`
+
+          Or the containers (linux/amd64, linux/arm64):
+
+          - \`ghcr.io/$owner/ycode-platform:$VERSION\`: the platform
+          - \`ghcr.io/$owner/ycode-relay:$VERSION\`: a relay server; the console's "add relay server" gives its line
+
+          The binaries are the same program for the platform and a relay server (\`ycode-platform relay ...\`).
+          \`SHA256SUMS\` is signed with the release key (\`SHA256SUMS.sig\`, Ed25519); install.sh checks it.
+          NOTES
+          sed -i 's/^          //' notes.md
+          flags=""
+          [ "$PRE" = true ] && flags="--prerelease"
+          gh release create "$GITHUB_REF_NAME" dist/* --title "ycode-platform $VERSION" --notes-file notes.md --generate-notes $flags
+
+  images:
+    needs: check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        image: [ycode-platform, ycode-relay]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+          flavor: |
+            latest=${{ needs.check.outputs.prerelease == 'false' }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ needs.check.outputs.prerelease == 'false' }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: ${{ matrix.image == 'ycode-relay' && 'relay' || 'platform' }}
+          platforms: linux/amd64,linux/arm64
+          build-args: VERSION=${{ needs.check.outputs.version }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
