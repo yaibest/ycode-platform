@@ -45,8 +45,15 @@ func TestPunchSchedule(t *testing.T) {
 			act: action{Start: true, Wait: 2 * time.Second}, check: func(s schedule) bool { return s.Counted == 0 && s.Uncounted == 1 }},
 		{name: "busy: min(ends_in, 2 s), hard from now", st: run, ev: schedEvent{Kind: evBusy, EndsIn: 700 * time.Millisecond},
 			act: action{Start: true, Wait: 700 * time.Millisecond}, check: func(s schedule) bool { return s.Hard && s.Uncounted == 1 && s.Counted == 0 }},
-		{name: "busy with pressure: and the 15 s gap", st: run, ev: schedEvent{Kind: evBusy, EndsIn: 9 * time.Second, Pressure: true},
-			act: action{Start: true, Wait: 17 * time.Second}},
+		{name: "busy with pressure: 2 s (the gap is the caller's: checked at the planning)", st: run,
+			ev: schedEvent{Kind: evBusy, EndsIn: 9 * time.Second, Pressure: true}, act: action{Start: true, Wait: 2 * time.Second}},
+		{name: "the caller's other round ends in 700 ms: then", st: schedule{}, ev: schedEvent{Kind: evCallerBusy, EndsIn: 700 * time.Millisecond},
+			act: action{Start: true, Wait: 700 * time.Millisecond}},
+		{name: "the caller in its pressure gap, 12 s left: 12 s, not counted", st: schedule{},
+			ev: schedEvent{Kind: evCallerBusy, EndsIn: 12 * time.Second, Pressure: true}, act: action{Start: true, Wait: 12 * time.Second},
+			check: func(s schedule) bool { return s.Counted == 0 && s.Uncounted == 1 }},
+		{name: "tests' backoff (test_backoff_ms)", st: schedule{Running: true, Backoff: 2, TestBackoff: time.Second},
+			ev: schedEvent{Kind: evRoundFailed}, act: action{Start: true, Wait: time.Second}},
 		{name: "no candidates yet: 2 s, not counted", st: schedule{}, ev: schedEvent{Kind: evNoCands},
 			act: action{Start: true, Wait: 2 * time.Second}, check: func(s schedule) bool { return s.Uncounted == 1 }},
 		{name: "punched: no more rounds", st: run, ev: schedEvent{Kind: evPunched}, stop: stopP2P},
@@ -61,7 +68,7 @@ func TestPunchSchedule(t *testing.T) {
 		{name: "network after deferred: planned again", st: schedule{Stop: stopDeferred}, ev: schedEvent{Kind: evNetwork},
 			act: action{Start: true}},
 		{name: "no strategy: stops", st: schedule{}, ev: schedEvent{Kind: evNoStrategy}, stop: stopNoStrategy},
-		{name: "deferred (step 4's strategy): stops", st: schedule{}, ev: schedEvent{Kind: evDeferred}, stop: stopDeferred},
+		{name: "deferred (a strategy without an executor): stops", st: schedule{}, ev: schedEvent{Kind: evDeferred}, stop: stopDeferred},
 		{name: "moved to the WS relay: stops", st: wait(1), ev: schedEvent{Kind: evWS}, stop: stopWS},
 		{name: "new srflx on the WS relay: nothing", st: schedule{Stop: stopWS}, ev: schedEvent{Kind: evNewSrflx}, stop: stopWS},
 		{name: "udp_back: at once", st: schedule{Stop: stopWS}, ev: schedEvent{Kind: evUDPBack}, act: action{Start: true}},
@@ -134,11 +141,16 @@ func TestPunchPlanTable(t *testing.T) {
 	blk := func(f string) *planSide { return side("ADM", "BLOCK", f) }
 	rnd := func(f string) *planSide { return side("APDM", "RANDOM", f) }
 	unk := func(f string) *planSide { return side("UNKNOWN", "PRESERVE", f) }
+	blkN := func(f string, n int) *planSide {
+		s := side("APDM", "BLOCK", f)
+		s.Nat.Block = []int{20000, 20000 + n - 1}
+		return s
+	}
 	cases := []struct {
 		name     string
 		a, b     *planSide
-		strategy string // run here
-		deferred string // planned, not run (step 4)
+		strategy string // S1 (S0)
+		spray    string // a spraying strategy (S2, S3, S4, S2B)
 		skip     string
 		easy     int // the easy side (S2 / S3 / S4's sprayer), -1 none
 		byFilter bool
@@ -172,35 +184,44 @@ func TestPunchPlanTable(t *testing.T) {
 		{"random(EIF) x random: S1 by filter", rnd("EIF"), rnd("APDF"), "S1", "", "", -1, true},
 		{"random x random, filter unknown: S1", rnd("UNKNOWN"), rnd("APDF"), "S1", "", "", -1, false},
 		// UNKNOWN mapping counts as hard (ADM/APDM random)
-		{"unknown x unknown (ADF): S4 deferred", unk("ADF"), unk("ADF"), "", "S4", "", 0, false},
+		{"unknown x unknown (ADF): S4, the callee receives", unk("ADF"), unk("ADF"), "", "S4", "", 0, false},
+		// S4 with both able to receive: the smaller port block receives (7.5)
+		{"block(ADF, 512) x block(ADF, 2048): a receives", blkN("ADF", 512), blkN("ADF", 2048), "", "S4", "", 1, false},
+		{"block(ADF, 2048) x block(ADF, 512): b receives", blkN("ADF", 2048), blkN("ADF", 512), "", "S4", "", 0, false},
+		{"random(ADF) x block(ADF): the block receives", rnd("ADF"), blkN("ADF", 512), "", "S4", "", 0, false},
+		{"seq(ADF) x random(ADF): the callee receives", seq("ADF"), rnd("ADF"), "", "S4", "", 0, false},
 		{"unknown x unknown (APDF): relay", unk("APDF"), unk("APDF"), "", "", "no_strategy", -1, false},
 		{"eim(APDF) x unknown: S3", eim("APDF"), unk("APDF"), "", "S3", "", 0, false},
 	}
 	for _, c := range cases {
 		p := planRound(c.a, c.b, false, planHistory{})
-		if p.Strategy != c.strategy || p.Deferred != c.deferred || p.Skip != c.skip || p.ByFilter != c.byFilter ||
-			(c.deferred != "" && c.deferred != "S2B" && p.Easy != c.easy) {
+		if p.Strategy != c.strategy+c.spray || p.Deferred != "" || p.Skip != c.skip || p.ByFilter != c.byFilter ||
+			(c.spray != "" && c.spray != "S2B" && p.Easy != c.easy) {
 			t.Errorf("%s: %+v", c.name, p)
+		}
+		// every cell runs (no deferred strategy left)
+		if p.Strategy != "" && !punchExecutes(p.Strategy) {
+			t.Errorf("%s: %s not executed", c.name, p.Strategy)
 		}
 	}
 }
 
 func TestPunchPlanRules(t *testing.T) {
-	// S1 by filtering failed: the table's own strategy (deferred here)
+	// S1 by filtering failed: the table's own strategy
 	p := planRound(side("EIM", "RANDOM", "ADF"), side("APDM", "RANDOM", "APDF"), false, planHistory{FilterS1Failed: true})
-	if p.Strategy != "" || p.Deferred != "S3" {
+	if p.Strategy != "S3" || p.Easy != 0 {
 		t.Errorf("after S1 by filter failed: %+v", p)
 	}
 	// ADF easy side with ip_varies on the hard side: not by filter
 	h := side("APDM", "RANDOM", "APDF")
 	h.Nat.IPVaries = true
-	if p := planRound(side("EIM", "RANDOM", "ADF"), h, false, planHistory{}); p.ByFilter || p.Deferred != "S3" {
+	if p := planRound(side("EIM", "RANDOM", "ADF"), h, false, planHistory{}); p.ByFilter || p.Strategy != "S3" {
 		t.Errorf("ADF x ip_varies: %+v", p)
 	}
 	// a busy round: the caller's later rounds count as hard
 	a := side("EIM", "RANDOM", "APDF")
 	a.HardAfter = true
-	if p := planRound(a, side("EIM", "RANDOM", "APDF"), false, planHistory{}); p.Strategy != "" || p.Deferred != "S3" {
+	if p := planRound(a, side("EIM", "RANDOM", "APDF"), false, planHistory{}); p.Strategy != "S3" || p.Easy != 1 {
 		t.Errorf("hard after busy: %+v", p)
 	}
 	// S0: both have host6, IPv4 deferred: an IPv6 round
@@ -217,11 +238,14 @@ func TestPunchPlanRules(t *testing.T) {
 	if p := planRound(a2, side("EIM", "RANDOM", "APDF"), false, planHistory{}); p.IPv6 {
 		t.Errorf("one side's host6: no S0 %+v", p)
 	}
-	// the same public IP: host4 first, even where the table defers; once failed, the table again
-	if p := planRound(side("APDM", "RANDOM", "ADF"), side("APDM", "RANDOM", "APDF"), true, planHistory{}); p.Strategy != "S1" || !p.Host4 || p.Deferred != "S4" {
+	// the same public IP: host4 first (an S1 round), even where the table skips; once failed, the table's strategy
+	if p := planRound(side("APDM", "RANDOM", "ADF"), side("APDM", "RANDOM", "APDF"), true, planHistory{}); p.Strategy != "S1" || !p.Host4 {
 		t.Errorf("same IP: %+v", p)
 	}
-	if p := planRound(side("APDM", "RANDOM", "ADF"), side("APDM", "RANDOM", "APDF"), true, planHistory{Host4Failed: true}); p.Strategy != "" || p.Deferred != "S4" {
+	if p := planRound(side("APDM", "RANDOM", "APDF"), side("APDM", "RANDOM", "APDF"), true, planHistory{}); p.Strategy != "S1" || !p.Host4 || p.Skip != "" {
+		t.Errorf("same IP, the table skips: %+v", p)
+	}
+	if p := planRound(side("APDM", "RANDOM", "ADF"), side("APDM", "RANDOM", "APDF"), true, planHistory{Host4Failed: true}); p.Strategy != "S4" || p.Host4 {
 		t.Errorf("same IP after host4 failed: %+v", p)
 	}
 	if p := planRound(side("EIM", "RANDOM", "APDF"), side("EIM", "RANDOM", "APDF"), true, planHistory{}); p.Strategy != "S1" || !p.Host4 {
@@ -550,32 +574,6 @@ func TestPunchRoundsS1(t *testing.T) {
 	}
 	if m == nil || pi["port"].(float64) != 20517 || pi["cand"] != nil {
 		t.Fatalf("punch_info: %+v", pi)
-	}
-}
-
-// the same public IP (both seen at 127.0.0.1, test_one_host), the table's S4 (UNKNOWN as hard, ADF): a host4 round
-// first; it fails, the next plan differs (at once): deferred, no round sent, the record says so
-func TestPunchRoundsDeferred(t *testing.T) {
-	unk := obj{"udp": true, "map": "UNKNOWN", "alloc": "PRESERVE", "filter": "ADF", "pub_ip": "127.0.0.1"}
-	cs := []cand{{"srflx", "127.0.0.1:4000"}, {"host4", "192.168.7.7:4000"}}
-	pp := punchCall(t, true, unk, unk, cs, []cand{{"srflx", "127.0.0.1:5000"}, {"host4", "192.168.7.8:5000"}})
-	a := startOf(t, pp.cl.await("punch_start", 3*time.Second, nil, nil))
-	if a.Strategy != "S1" || len(a.Peer.Cand) != 2 || a.Peer.PubIP != "127.0.0.1" {
-		t.Fatalf("host4 round: %+v", a)
-	}
-	pp.node.await("punch_start", 3*time.Second, nil, nil)
-	pp.cl.event("punch_result", obj{"call_id": pp.id, "round": 1, "ok": false})
-	pp.node.event("punch_result", obj{"call_id": pp.id, "round": 1, "ok": false})
-	// the callee is asked for its profile, then the plan: deferred (no punch_start)
-	if m := pp.node.await("punch_request", 3*time.Second, nil, nil); m == nil {
-		t.Fatal("no punch_request")
-	} else {
-		pp.node.answer(m, obj{"nat": unk, "cand": cs})
-	}
-	time.Sleep(300 * time.Millisecond)
-	r := pp.record()
-	if r.Punch != "deferred:S4" || len(r.Rounds) != 1 || r.Rounds[0].S != "S1+h" || r.Rounds[0].R != "fail" {
-		t.Fatalf("record: %+v", r)
 	}
 }
 

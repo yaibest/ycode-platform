@@ -201,6 +201,7 @@ func serve(args []string) {
 	fs.StringVar(&cfg.TrustProxy, "trust-proxy", env("YCP_TRUST_PROXY", ""), "the reverse proxies in front (a WAF, nginx): IPs or CIDRs, comma-separated; their X-Forwarded-For names the client (YCP_TRUST_PROXY)")
 	fs.StringVar(&cfg.TestProbeE3, "test-probe-e3", "", "TESTS ONLY: a third NAT probe endpoint on this host (UDP address), until relay nodes give E3")
 	fs.BoolVar(&cfg.TestOneHost, "test-one-host", false, "TESTS ONLY: the platform and the nodes on one host: loopback candidates count as LAN ones")
+	fs.StringVar(&cfg.TestForce, "test-force-strategy", "", "TESTS ONLY, with --test-one-host: every round runs this strategy (S2, S3, S4, S2B), the callee spraying")
 	fs.IntVar(&cfg.LocalRelayCap, "relay-capacity", 1000, "sessions this server relays itself when relay nodes are there to choose from (0: only the nodes)")
 	initFlags(fs, &o)
 	fs.Parse(args)

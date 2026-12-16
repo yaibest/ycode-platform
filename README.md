@@ -310,23 +310,37 @@ Against libnpf 0.9.28's protocol (`docs/protocol/signaling.md`,
   512 bytes), `handshake_done`, `call_established`, `call_end` / `call_ended`,
   the 20 s answer limit, call records. `grant_get` and `auth: grant` are refused (no hosted trust). A session moved to
   the WS relay comes back to the UDP relay once the NAT probe says UDP works.
-- **Hole punching** (`punchaddr.go`, `punchplan.go`, `punchsched.go`, `punch.go`; libnpf nat-traversal.md 4.5, 7, 9):
+- **Hole punching** (`punchaddr.go`, `punchplan.go`, `punchparams.go`, `punchhard.go`, `punchsched.go`, `punch.go`;
+  libnpf nat-traversal.md 4.5, 7, 8, 9):
   each side's candidates (`call`, the `incoming` answer, `punch_update`, `punch_request`'s answers) pass the entry
   check and go to the other side filtered for the call (`incoming.cand`, `call_accepted.cand`, `punch_start`'s
   `peer.cand`): an IP the platform saw the side at (signaling, its relay bind R, its spare's R, a proven `pub_ip`) of
   any type, private and CGNAT ones only between sides sharing a seen IP, never other public IPv4 or the platform's own;
   the side's srflx is where the relay saw it bind (R; `punch_info{cand}` when it comes or moves in a round). The
-  planner knows the whole decision table (7.1, S1 by filtering, UNKNOWN as hard, the same public IP's host4 round,
-  S0 for IPv6); **this version runs S1 and S0** (no `start_at` unless a side has `lead`): a call the table gives
-  S2, S3, S4 or S2B stays on the relay, its record saying `deferred:<strategy>`; `skip: no_strategy` where nothing
-  works. The scheduler is section 9's table (backoff 10 s, 30 s, 1 min, 2 min, every 3 min; 10 counted rounds and
+  planner is the whole decision table (7.1, S1 by filtering, UNKNOWN as hard, the same public IP's host4 round
+  first, S0 for IPv6, S4's receiver the smaller port block or the callee) and **every strategy runs**: S1 / S0 (no
+  `start_at` unless a side has `lead`), S2 (the hard side measures q0 each round, `punch_info{port}`; the easy side
+  sprays `pred`'s range before it, `peer_delta`, `peer_n`), S3 (the hard side 256 sockets, 1/8 of a port block in
+  [16, 256]; the easy side 2000 probes at 200/s over every port, a port block widened by 256, or a range seen), S4
+  (the same with a hard sprayer: at most half its own block), S2B (W 32, 4 passes, the other side's step); timeouts
+  150 ms + M / rate + 1.5 s (S2, S3, S4), 8 s (S1), 12 s (S2B); `start_at` the larger one-way delay (half the
+  connection's WebSocket ping round trip, 150 ms unknown) + 100 ms, the hard side 100 ms earlier, `lead` 300 ms
+  later; section 8's limits applied to whatever the numbers come to. `seen` (7.8): two ports within 4096, or one
+  outside a measured block, give that NAT's range toward the peer, sprayed from then on in the call and kept a day
+  (in memory, 4096 at most) by "public IP | mapping | allocation > peer public IP"; a guessed range (a block, S2's
+  pred) that missed means every port afterwards for the call, S2 that failed S3. The caller's hard side: one round
+  at a time on this platform (another call's waits, woken when it ends), its rounds 15 s apart for 10 min after a
+  `pressure` (`punch_result{busy}`: `punch_info{stop}` to the callee, again after min(`ends_in_ms`, 2 s)). Brute
+  force (S3, S4) can be turned off for the platform (`settings.brute_off`, `POST /api/admin/settings/punch`) or an
+  account (`brute_off`, `POST /api/admin/accounts/{id}/brute-off` / `brute-on`): those cells get `skip:
+  no_strategy`. `skip: no_strategy` where nothing works. The scheduler is section 9's table (backoff 10 s, 30 s, 1 min, 2 min, every 3 min; 10 counted rounds and
   14 not; `punch_request` to the callee before each round after the first, 2 s apart; `busy`, `early`, `path_lost`,
   `network`, `peer_silent` / `peer_back`, the WS relay and `udp_back`). `punch_info` from a node: only `{round,
   port}` goes on, made again. After 30 s direct the caller's `relay_release` frees both allocations; a lost direct
   path then gets a new pair (`relay_switch{mode: udp}`). The call record has `rounds` (`n`, `s`, `r`, `ms`, `path`,
-  at most 32), `p2p`, `p2p_at`, `punch` (why the rounds stopped), `relay_off` and the final `path` (`p2p` /
-  `relay`). Not yet (step 4): S2, S3, S4, S2B, `seen`'s port ranges (kept per call), the caller's hard-side
-  spacing; R of allocations on relay servers (they do not report binds).
+  at most 32; S2 / S3 / S4's `hard` side, `sock`, `m`, `range`, and the `sent` probes each side reported), `p2p`,
+  `p2p_at`, `punch` (why the rounds stopped; `brute_off`), `relay_off` and the final `path` (`p2p` / `relay`). Not
+  yet: R of allocations on relay servers (they do not report binds).
 - **Relays**: per side allocations made before the `incoming` (the caller's in
   the call's reply); the UDP relay (`RELAY_BIND` with the cookie challenge,
   `kseq` replay protection, the bind rate limit, `RELAY_DATA` headers
@@ -352,9 +366,9 @@ The web pages (above): accounts made by sign-up or in the console as well, an
 account's `admin`, `disabled`, `pending` and unverified (refused at every
 login, signaling included); plans and quotas, claim codes, relay servers.
 
-Not implemented (later): UDP signaling carriage, hole punching's hard-side strategies (S2, S3, S4, S2B) and E3 (the
-NAT probe on a second IP: until then most real pairs have a side with mapping `UNKNOWN`, planned as hard, so they stay
-on the relay), payment (plans are set by an admin), multiple signaling servers, hosted trust
+Not implemented (later): UDP signaling carriage, E3 (the NAT probe on a second IP: until then a node's mapping is
+`APDM` or `UNKNOWN`, planned as hard: S3 / S4 / S2B where the table has them, else the relay), the console's page for
+the brute-force switch (its API is there), payment (plans are set by an admin), multiple signaling servers, hosted trust
 (`grant`), terminal approval and primary devices, device lists and binding,
 public mappings, hosted services, `node_enroll`.
 
@@ -383,9 +397,20 @@ with `relay_switch`; every call there stays on the relay (no E3: the mapping
 `--test-probe-e3` (a third probe port on 127.0.0.1): a host and a device with
 libnpf's `test_one_host` measure EIM, get an S1 round, go direct (P2P), keep
 going after the caller's `relay_release` 30 s later, and the call record has
-the round (`E2E_P2P=0` skips this part). Variants: `E2E_RELAY=ws` (no UDP relay at all),
+the round (`E2E_P2P=0` skips this part); then with `--test-force-strategy` S3 and S2 (TESTS ONLY: every round
+that strategy, the caller opening the sockets, the callee spraying): libnpf runs the round as the hard and the easy
+side (S2: the hard side measures its fresh mapping, the easy side gets the port by `punch_info`), it punches on
+loopback through the candidates' probes, and the record's numbers are within section 8's limits (`E2E_FORCE`, default
+`S3 S2`). Variants: `E2E_RELAY=ws` (no UDP relay at all),
 `E2E_ACCOUNT=` (no account: share codes then allowed without an owner),
 `E2E_RACE=1` (the server built with the race detector), `E2E_LOG=1`
 (libnpf's log lines).
+
+`e2e/natlab/run.sh` (macOS with OrbStack) is the NAT lab: a Linux machine made for the run (`ycode-e2e-natlab`,
+deleted after it), two homes in network namespaces, each behind a router namespace doing NAT (Linux's MASQUERADE,
+`--random-fully`, or `e2e/natlab/natsim`, a userspace NAT on a TUN device for sequential ports, port blocks, EIF and
+ADF), the platform on a bridge with two public IPs (E3 on the second); for each case the strategy 7.1 gives, direct or
+not, the time, and section 8's limits (the record's sockets and probes, the mappings each NAT made). `lab.sh` has
+what each case runs.
 
 `CONTRACT.md` says how ycode fills libnpf's `npf_setup` against this platform.

@@ -247,6 +247,7 @@ func (s *Server) onLogin(c *Conn, m *Msg) {
 		old.closeLater(replacedClose, "replaced")
 	}
 	c.send(&Msg{Type: "login", ReplyTo: m.ID, Status: "ok"}, w)
+	c.startRTT()
 	who := "client " + strconv.FormatUint(c.fp, 10)
 	if c.role == "node" {
 		who = "node " + strconv.FormatUint(c.number, 10)

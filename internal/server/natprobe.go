@@ -257,7 +257,11 @@ func (s *Server) probeEndpoints() []string {
 	if s.probePort != 0 {
 		eps = append(eps, net.JoinHostPort(h, strconv.Itoa(s.probePort)))
 		if s.probeE3 != 0 { // tests: E3 on this host (relay nodes give it otherwise: step 2)
-			eps = append(eps, net.JoinHostPort(h, strconv.Itoa(s.probeE3)))
+			h3 := h
+			if s.probeE3IP != "" { // (the NAT lab's second public IP: E3 then tells EIM from ADM, EIF from ADF)
+				h3 = s.probeE3IP
+			}
+			eps = append(eps, net.JoinHostPort(h3, strconv.Itoa(s.probeE3)))
 		}
 	}
 	return eps

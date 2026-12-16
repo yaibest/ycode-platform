@@ -179,15 +179,17 @@ o.overrides = "remote_admin = off\n";
    Only matters for ycode's own tests that use these switches.
 3. **Owner on the host needs `by_login`** (section 2), or the platform's
    `--share-needs-owner=false`.
-4. **Hole punching: S1 and S0 only** (ycode plan 16 step 3). The platform
-   passes each side's candidates on, filtered for the call, and plans every
-   round (nat-traversal.md 7.1 and 9); it runs S1 (and S0's IPv6, and a host4
-   round for the same public IP), and a call that the table gives S2, S3, S4
-   or S2B stays on the relay (`deferred:<strategy>` in its record) until step
-   4. The NAT probe has no E3 yet (E1 on the UDP relay's port, E2 on
-   `--probe-udp`), so a node's mapping is `UNKNOWN` (planned as hard) and most
-   real pairs are deferred; a node on a public IP or with a router mapping
-   (`open`, `mapped`) and the same-public-IP case go direct. E1 shares the UDP
+4. **Hole punching: every strategy of the table** (ycode plan 16 steps 3,
+   4). The platform passes each side's candidates on, filtered for the call,
+   and plans every round (nat-traversal.md 7.1, 8 and 9): S1, S0, S2, S3, S4
+   and S2B, with each side's numbers in `punch_start` as libnpf's executors
+   read them (README "Hole punching"); brute force (S3, S4) can be turned off
+   for the platform or an account. The NAT probe has no E3 yet (E1 on the UDP
+   relay's port, E2 on `--probe-udp`), so a node's mapping is `APDM` or
+   `UNKNOWN` (planned as hard): S3 / S4 / S2B where the table has them, the
+   relay where two hard sides measured APDF; a node on a public IP or with a
+   router mapping (`open`, `mapped`) and the same-public-IP case go direct.
+   E1 shares the UDP
    relay's address: an
    unpatched libnpf 0.9.28 hands every datagram from a probe endpoint's
    address to a running probe (`npf_natprobe_input` returns 1 also for what is

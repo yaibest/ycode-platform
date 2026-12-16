@@ -228,12 +228,14 @@ type adminAcct struct {
 	LevelUntil int64  `json:"level_until"`
 	Devices    int    `json:"devices"`
 	Terminals  int    `json:"terminals"`
+	BruteOff   bool   `json:"brute_off"`
 }
 
 func acctOf(st *State, a *AccountRec, devices int) adminAcct {
 	p, _ := planOf(st, a, nowS())
 	return adminAcct{ID: a.ID, Login: a.Login, Name: a.Name, Email: a.Email, Created: a.Created, Admin: a.Admin, Disabled: a.Disabled,
-		Verified: a.Verified, Pending: a.Pending, Level: p.Level, PlanName: p.Name, LevelUntil: a.LevelUntil, Devices: devices, Terminals: len(a.Terminals)}
+		Verified: a.Verified, Pending: a.Pending, Level: p.Level, PlanName: p.Name, LevelUntil: a.LevelUntil, Devices: devices, Terminals: len(a.Terminals),
+		BruteOff: a.BruteOff}
 }
 
 func (w *web) adminAccounts(q *req) {
@@ -391,6 +393,13 @@ func (w *web) adminAccountOp(q *req) {
 		}
 	case "delete", "reject":
 		ok = w.s.deleteAccount(id)
+	case "brute-off", "brute-on": // brute-force punching (S3, S4) for this account's calls (PN6)
+		w.s.store.Do(func(st *State) bool {
+			if a := st.Accounts[id]; a != nil {
+				a.BruteOff, ok = op == "brute-off", true
+			}
+			return ok
+		})
 	case "approve", "verify":
 		w.s.store.Do(func(st *State) bool {
 			if a := st.Accounts[id]; a != nil {
@@ -507,7 +516,20 @@ func (w *web) adminSettings(q *req) {
 		"relay_udp": k.RelayUDP, "serial": k.ListSerial, "server_key": b64key(k.ServerPub()),
 		"share_needs_owner": w.s.cfg.ShareNeedsOwner, "relay_needs_owner": w.s.cfg.RelayNeedsOwner,
 		"email_verify": x.EmailVerify, "approval": x.Approval, "domains": x.Domains, "default_level": x.DefaultLevel,
-		"captcha": x.Captcha, "contact": x.Contact, "smtp": smtp})
+		"captcha": x.Captcha, "contact": x.Contact, "smtp": smtp, "brute_off": x.BruteOff})
+}
+
+// adminPunchSettings: brute-force punching (S3, S4) for the whole platform (design PN6)
+func (w *web) adminPunchSettings(q *req) {
+	var d struct {
+		BruteOff bool `json:"brute_off"`
+	}
+	if !q.body(&d) {
+		return
+	}
+	w.s.store.Do(func(st *State) bool { st.Settings.BruteOff = d.BruteOff; return true })
+	w.did(q, "settings_punch", map[bool]string{true: "brute_off", false: "brute_on"}[d.BruteOff])
+	q.ok(nil)
 }
 
 func (w *web) adminSettingsPost(q *req) {

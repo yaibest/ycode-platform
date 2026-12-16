@@ -427,6 +427,7 @@ func (s *Server) endCall(k *Call, reason, by string, rejected bool) bool {
 	k.state = csEnded
 	k.endedAt = time.Now()
 	k.punchStop()
+	s.hardRelease(k)
 	if k.direct() {
 		k.rec.Path = "p2p"
 	} else if k.rec.Accepted != 0 {

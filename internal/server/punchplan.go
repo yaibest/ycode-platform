@@ -8,11 +8,10 @@ import (
 
 // The planner (nat-traversal.md 7.1, 7.2; signaling.md "punch_start"): both
 // sides' profiles in, one round's plan out. A pure function: no clock, no
-// locks, no I/O. It knows the whole decision table; which of its strategies
-// are executed is the caller's (punchExecutes): in this version S1 (with S0's
-// IPv6 candidates and host4 for the same public IP); S2, S3, S4 and S2B are
-// planned and deferred (the call stays on the relay, its record says
-// "deferred:<strategy>"), for step 4 to switch on.
+// locks, no I/O. It knows the whole decision table and each strategy's
+// parameters (punch_start's numbers per side, punchparams.go); every strategy
+// of the table runs (punchExecutes), S3 and S4 unless brute force is off for
+// the platform or a side's account (design PN6: those cells are skipped).
 
 // natProfile: what the planner reads of a side's nat (signaling.md "公共字段"; libnpf nat.c npf_node_write_nat)
 type natProfile struct {
@@ -70,7 +69,10 @@ type planSide struct {
 	Cands     int  // its candidates the other side would get (filtered, this call)
 	PubOK     bool // its pub_ip is one the platform saw (security.md 11.1): spraying at it allowed
 	PubIP     string
-	HardAfter bool // a busy round of this side: its later rounds count as hard (signaling.md busy)
+	HardAfter bool  // a busy round of this side: its later rounds count as hard (signaling.md busy)
+	Pred      int   // its pred candidate's port (S2's guessed range before the hard side's measured q0), 0 none
+	Learned   []int // the range its NAT showed toward the other side in rounds (7.8: seen), nil none
+	NoBrute   bool  // brute force (S3, S4) off for the platform or this side's account (PN6)
 }
 
 func (p *planSide) class() int {
@@ -94,32 +96,49 @@ func (p *planSide) class() int {
 type planHistory struct {
 	FilterS1Failed bool // an S1 given by filtering failed: the table's own strategy from now on
 	Host4Failed    bool // the same-public-IP host4 round failed
+	RangeMissed    bool // a round spraying a guessed range (the probe's block, S2's pred) failed: every port from now on (7.3)
+	S2Failed       bool // an S2 round failed: S3 over every port from now on (7.3)
 }
 
 // plan: one round. Strategy "" with Skip "no_strategy": punch_start's skip; Deferred: a strategy this version
 // plans but does not run (no round is sent)
 type plan struct {
-	Strategy string // S0, S1, S2, S3, S4, S2B
-	Easy     int    // S2 / S3 / S4: the side that is easy (S4: the sprayer); -1 none
-	Skip     string // no_strategy
-	Deferred string // the table's strategy when it is not executed here
-	ByFilter bool   // an S1 given by the easy side's filtering (7.1): its failure changes the next plan
-	Host4    bool   // the same-public-IP round (host4 first)
-	IPv6     bool   // both sides have host6: S0 in parallel
-	Lead     bool   // a side has lead: start_at even for S1
-	Unverify bool   // a spraying strategy wanted, a side's pub_ip unverified: S1 only (security.md 11.1)
-	Why      string // a word for the log and the record
+	Strategy string   // S0, S1, S2, S3, S4, S2B
+	Easy     int      // S2 / S3 / S4: the side that is easy (S4: the sprayer); -1 none
+	Skip     string   // no_strategy
+	Deferred string   // the table's strategy when it is not executed here
+	ByFilter bool     // an S1 given by the easy side's filtering (7.1): its failure changes the next plan
+	Host4    bool     // the same-public-IP round (host4 first)
+	IPv6     bool     // both sides have host6: S0 in parallel
+	Lead     bool     // a side has lead: start_at even for S1
+	Unverify bool     // a spraying strategy wanted, a side's pub_ip unverified: S1 only (security.md 11.1)
+	Why      string   // a word for the log and the record
+	Par      roundPar // the sides' numbers (planParams)
 }
 
-// key: what "the plan changed" compares (signaling.md: not punch_id, punch_key, round, start_at)
+// key: what "the plan changed" compares (signaling.md: the whole plan, strategy, sides, ranges, sockets, sprays; not
+// punch_id, punch_key, round, start_at; nor the candidates: a new srflx is merged, punch_info cand)
 func (p plan) key() string {
 	return p.Strategy + "|" + p.Skip + "|" + p.Deferred + "|" + string(rune('0'+p.Easy+1)) + "|" +
 		map[bool]string{true: "f", false: ""}[p.ByFilter] + map[bool]string{true: "h", false: ""}[p.Host4] +
-		map[bool]string{true: "6", false: ""}[p.IPv6]
+		map[bool]string{true: "6", false: ""}[p.IPv6] + "|" + p.Par.key()
 }
 
-// punchExecutes: the strategies this version runs; the others are planned and deferred (step 4)
-func punchExecutes(s string) bool { return s == "S0" || s == "S1" }
+// punchExecutes: the strategies this version runs (all of the table's; deferred stays for a strategy a later version
+// adds to the table before its executor)
+func punchExecutes(s string) bool {
+	switch s {
+	case "S0", "S1", "S2", "S3", "S4", "S2B":
+		return true
+	}
+	return false
+}
+
+// sprays: a strategy that sprays at the peer's public IP (security.md 11.1: only a verified one)
+func sprays(s string) bool { return s == "S2" || s == "S3" || s == "S4" || s == "S2B" }
+
+// brute: brute force (design PN6), off for the platform or an account: S3 and S4
+func brute(s string) bool { return s == "S3" || s == "S4" }
 
 // tablePlan: 7.1's cell for a (row) and b (column), with S1 by filtering; Easy is 0 (a) or 1 (b)
 func tablePlan(a, b *planSide, h planHistory) plan {
@@ -149,7 +168,7 @@ func tablePlan(a, b *planSide, h planHistory) plan {
 			break
 		}
 		p.Easy = side(0)
-		if cb == clsSeq {
+		if cb == clsSeq && !h.S2Failed {
 			p.Strategy, p.Why = "S2", "sequential"
 		} else {
 			p.Strategy, p.Why = "S3", map[int]string{clsBlock: "block", clsRandom: "random"}[cb]
@@ -163,12 +182,9 @@ func tablePlan(a, b *planSide, h planHistory) plan {
 			p.Strategy, p.ByFilter, p.Why = "S1", true, "filter"
 		case eif || adf:
 			p.Strategy, p.Why = "S4", "filter"
-			// the sprayer: the side whose peer's filter lets it in (the other's EIF / ADF)
-			if b.Nat.Filter == "EIF" || b.Nat.Filter == "ADF" {
-				p.Easy = side(0)
-			} else {
-				p.Easy = side(1)
-			}
+			// the receiver: the side whose filter lets the sprayer in (EIF / ADF); both can: the one with the smaller
+			// port block (the sprayer takes the mappings), else the callee (7.5)
+			p.Easy = s4Sprayer(a, b, sw)
 		case ca == clsSeq && cb == clsSeq:
 			p.Strategy, p.Why = "S2B", "sequential"
 		case !known:
@@ -181,22 +197,54 @@ func tablePlan(a, b *planSide, h planHistory) plan {
 	return p
 }
 
+// s4Sprayer: S4's sprayer, into the caller's sides (a, b the table's: a the easier; sw: swapped from the caller's)
+func s4Sprayer(a, b *planSide, sw bool) int {
+	lets := func(x *planSide) bool { return x.Nat.Filter == "EIF" || x.Nat.Filter == "ADF" }
+	recv := 1 // the table's b receives (a sprays), unless only a lets in
+	switch {
+	case lets(a) && lets(b):
+		ba, bb := blockSpan(a.Nat), blockSpan(b.Nat)
+		switch {
+		case ba > 0 && (bb == 0 || ba < bb):
+			recv = 0
+		case bb > 0 && (ba == 0 || bb < ba):
+			recv = 1
+		default: // the callee
+			recv = 1
+			if sw {
+				recv = 0
+			}
+		}
+	case lets(a):
+		recv = 0
+	}
+	spray := 1 - recv
+	if sw {
+		return 1 - spray
+	}
+	return spray
+}
+
 // planRound: the next round's plan (7.1 with S0 and the same public IP); a, b: caller, callee
 func planRound(a, b *planSide, sameIP bool, h planHistory) plan {
 	p := tablePlan(a, b, h)
 	p.IPv6 = a.Host6 && b.Host6
 	p.Lead = a.Nat.Lead || b.Nat.Lead
 	// spraying needs the target's pub_ip seen (security.md 11.1): else only S1 this round
-	if p.Strategy != "" && !punchExecutes(p.Strategy) && !(a.PubOK && b.PubOK) {
+	if sprays(p.Strategy) && !(a.PubOK && b.PubOK) {
 		p.Strategy, p.Easy, p.ByFilter, p.Unverify, p.Why = "S1", -1, false, true, "unverified"
+	}
+	// brute force off (PN6, for the platform or a side's account): S3 and S4's cells are skipped
+	if brute(p.Strategy) && (a.NoBrute || b.NoBrute) {
+		p.Strategy, p.Easy, p.Skip, p.Why = "", -1, "no_strategy", "brute force off"
 	}
 	if p.Strategy != "" && !punchExecutes(p.Strategy) {
 		p.Deferred, p.Strategy = p.Strategy, ""
 	}
-	// the same public IP: one NAT, host4 first (7.1 "同一公网 IP"); a round even where the table defers
-	if sameIP && !h.Host4Failed && p.Strategy == "" {
-		p = plan{Strategy: "S1", Easy: -1, Host4: true, IPv6: p.IPv6, Lead: p.Lead, Why: "same public IP", Deferred: p.Deferred,
-			Skip: ""}
+	// the same public IP: one NAT, host4 first (7.1 "同一公网 IP"): an S1 round with the LAN candidates before the
+	// table's own strategy (or its skip), which comes when it failed
+	if sameIP && !h.Host4Failed && p.Strategy != "S1" && p.Strategy != "S0" {
+		p = plan{Strategy: "S1", Easy: -1, Host4: true, IPv6: p.IPv6, Lead: p.Lead, Why: "same public IP", Deferred: p.Deferred}
 	} else if sameIP && !h.Host4Failed {
 		p.Host4 = true
 	}
@@ -204,6 +252,12 @@ func planRound(a, b *planSide, sameIP bool, h planHistory) plan {
 	if p.Strategy == "" && p.IPv6 {
 		p.Strategy, p.Skip, p.Why = "S0", "", "ipv6"
 	}
+	return withParams(p, a, b, h)
+}
+
+// withParams: the plan with its numbers (after the strategy or its sides changed: the tests' forced strategy)
+func withParams(p plan, a, b *planSide, h planHistory) plan {
+	p.Par = planParams(p, [2]*planSide{a, b}, h)
 	return p
 }
 

@@ -70,6 +70,9 @@ type Settings struct {
 	Captcha      bool     `json:"captcha,omitempty"`
 	Contact      string   `json:"contact,omitempty"` // how users reach the operator (to buy a plan)
 	SMTP         SMTPConf `json:"smtp"`
+	// BruteOff: brute-force hole punching (S3, S4) off for the whole platform (design PN6; nat-traversal.md 8
+	// "暴力打洞开关"): the calls whose plan needs them get skip no_strategy and stay on the relay
+	BruteOff bool `json:"brute_off,omitempty"`
 }
 
 type SMTPConf struct {
@@ -148,6 +151,8 @@ type AccountRec struct {
 	RelayPrefPrev string `json:"relay_pref_prev,omitempty"` // the one before (undo)
 	RelayPrefBy   string `json:"relay_pref_by,omitempty"`   // who chose it: "web" or "computer <number>"
 	RelayPrefAt   int64  `json:"relay_pref_at,omitempty"`
+	// BruteOff: brute-force hole punching (S3, S4) off for this account's calls (its devices', its terminals')
+	BruteOff bool `json:"brute_off,omitempty"`
 }
 
 type ShareRec struct {

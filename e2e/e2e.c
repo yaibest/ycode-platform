@@ -25,6 +25,10 @@
  *                   --test-one-host and a third probe endpoint, --test-probe-e3): a host and a device,
  *                   both with test_one_host, measure EIM, punch S1 and go direct; the UDP relay is
  *                   released after its standby; the call record (E2E_CALLS) has the round
+ *   E2E_P2P_STRATEGY  S1 (default), or the strategy the platform was started to force (--test-force-strategy:
+ *                   S2, S3, S4): the round is that one, the caller (the device) opens the sockets, the host sprays
+ *                   (on loopback the spray at the platform's own IP is refused, the candidates' probes punch); the
+ *                   record has its numbers, within nat-traversal.md 8's limits
  */
 #define _POSIX_C_SOURCE 200809L
 #include <pthread.h>
@@ -142,6 +146,9 @@ typedef struct inst {
     char        nat[200];           /* its last "nat: ..." log line */
     int         released;           /* "relay released" lines (the caller: direct for 30 s) */
     int         rounds;             /* "punch round" lines */
+    char        round1[160];        /* the first "punch round" line */
+    int         port_info;          /* S2: the peer's measured port came (punch_info port) */
+    int         s2_measured;        /* S2's hard side measured its fresh mapping */
 } inst;
 
 static const char *overrides = "remote_admin = off\n";
@@ -161,6 +168,14 @@ static void on_log(void *user, int level, const char *line)
         pthread_mutex_lock(&mu);
         i->released += strstr(line, "relay released") != NULL;
         i->rounds += strstr(line, "punch round") != NULL;
+        if (strstr(line, "punch round") && strstr(line, "peer candidates") && !i->round1[0])
+            snprintf(i->round1, sizeof i->round1, "%s", strstr(line, "punch round"));
+        pthread_mutex_unlock(&mu);
+    }
+    if (strstr(line, "S2: the peer's sockets take the ports after") || strstr(line, "S2: the fresh socket's mapping is port")) {
+        pthread_mutex_lock(&mu);
+        i->port_info += strstr(line, "the peer's sockets take") != NULL;
+        i->s2_measured += strstr(line, "fresh socket's mapping") != NULL;
         pthread_mutex_unlock(&mu);
     }
     if (strstr(line, "server list: serial") && !strcmp(i->name, "host")) {
@@ -650,7 +665,9 @@ static int p2p_part(const char *dir, const char *cred)
     static inst host = {.name = "host"}, dev = {.name = "device"};   /* ("host": it answers on the channel) */
     static const char *const proto[] = {"ycode/1"};
     char hdir[512], ddir[512], nat[200], err[256], line[8192];
-    const char *calls = env("E2E_CALLS", NULL);
+    const char *calls = env("E2E_CALLS", NULL), *strat = env("E2E_P2P_STRATEGY", "S1");
+    int forced = strcmp(strat, "S1") != 0;
+    char want[32], r1[160];
     npf_resource r;
     uint32_t peer;
     int p, found = 0;
@@ -686,6 +703,23 @@ static int p2p_part(const char *dir, const char *cred)
               path_name(p), (long long)(now_ms() - t0), get_int(&dev.rounds));
         WAIT_UNTIL(path_of(&host) == NPF_PATH_DIRECT, 10000);
         check(path_of(&host) == NPF_PATH_DIRECT, "p2p: the host's too (%s)", path_name(path_of(&host)));
+        if (forced) {   /* the forced strategy: the device (the caller) opens the sockets, the host sprays */
+            pthread_mutex_lock(&mu);
+            snprintf(r1, sizeof r1, "%s", dev.round1);
+            pthread_mutex_unlock(&mu);
+            snprintf(want, sizeof want, "%s hard", strat);
+            check(strstr(r1, want) != NULL, "p2p %s: the device's round is the hard side's (%s)", strat, r1);
+            pthread_mutex_lock(&mu);
+            snprintf(r1, sizeof r1, "%s", host.round1);
+            pthread_mutex_unlock(&mu);
+            snprintf(want, sizeof want, "%s easy", strat);
+            check(strstr(r1, want) != NULL, "p2p %s: the host's round is the easy side's (%s)", strat, r1);
+            if (!strcmp(strat, "S2")) {  /* the hard side's fresh mapping measured and passed on (punch_info port) */
+                WAIT_UNTIL(get_int(&host.port_info) > 0, 3000);
+                check(get_int(&dev.s2_measured) > 0 && get_int(&host.port_info) > 0,
+                      "p2p S2: the device measured its fresh mapping, the host got the port (punch_info)");
+            }
+        }
         check(echo(&dev, &host, "direct"), "p2p: bytes both ways on the direct path");
         WAIT_UNTIL(get_int(&dev.released) > 0, 60000);
         check(get_int(&dev.released) > 0, "p2p: the UDP relay released after its standby (%lld ms after the call)",
@@ -698,14 +732,33 @@ static int p2p_part(const char *dir, const char *cred)
         if (calls) {   /* the call record: the round, the path */
             FILE *f = fopen(calls, "r");
             while (f && fgets(line, sizeof line, f))
-                if (strstr(line, "\"path\":\"p2p\"") && strstr(line, "\"r\":\"ok\"") && strstr(line, "\"s\":\"S1")
+            {
+                const char *r;
+                snprintf(want, sizeof want, "\"s\":\"%s", strat);
+                if (strstr(line, "\"path\":\"p2p\"") && strstr(line, "\"r\":\"ok\"") && (r = strstr(line, want))
                     && strstr(line, "\"relay_off\":")) {
+                    int sock = 0, m = 0, sa = -1, sb = -1;
+                    const char *x;
                     found = 1;
-                    printf("call record: %.600s", line);
+                    printf("call record: %.900s", line);
+                    if (forced) {   /* its numbers: the caller opens, within section 8's limits (sockets, probes) */
+                        if ((x = strstr(r, "\"sock\":")))
+                            sock = atoi(x + 7);
+                        if ((x = strstr(r, "\"m\":")))
+                            m = atoi(x + 4);
+                        if ((x = strstr(r, "\"sent\":[")))
+                            sscanf(x + 8, "%d,%d", &sa, &sb);
+                        check(strstr(r, "\"hard\":\"a\"") != NULL && sock > 0 && sock <= 256 && m > 0 && m <= 2000,
+                              "p2p %s: the record's numbers (the caller's %d sockets, %d probes to spray)", strat, sock, m);
+                        check(sa >= 0 && sb >= 0 && sb <= m + 200,
+                              "p2p %s: the probes the sides sent (%d / %d) within the spray's %d and the candidates' few", strat,
+                              sa, sb, m);
+                    }
                 }
+            }
             if (f)
                 fclose(f);
-            check(found, "p2p: the call record has the S1 round, the direct path and the relays' release");
+            check(found, "p2p: the call record has the %s round, the direct path and the relays' release", strat);
         }
     }
     npf_stop(dev.n);

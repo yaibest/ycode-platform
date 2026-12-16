@@ -91,6 +91,7 @@ func (w *web) routes(mux *http.ServeMux) {
 	h("POST /api/admin/invites/{id}/revoke", w.admin(w.adminInviteRevoke))
 	h("GET /api/admin/settings", w.admin(w.adminSettings))
 	h("POST /api/admin/settings", w.admin(w.adminSettingsPost))
+	h("POST /api/admin/settings/punch", w.admin(w.adminPunchSettings))
 	h("GET /api/admin/audit", w.admin(w.adminAudit))
 	w.moreRoutes(h)
 	w.linkRoutes(h)

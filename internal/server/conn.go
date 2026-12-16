@@ -1,11 +1,13 @@
 package server
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -79,7 +81,49 @@ type Conn struct {
 	closed  bool // nothing more written (wmu)
 	closeAt *time.Timer
 	since   time.Time
+	pingT   *time.Timer // the round trip's measuring ping (wmu)
+	rttNs   int64       // its last round trip (atomic; 0 not measured yet)
 }
+
+// The round trip to a node (signaling.md start_at): a WebSocket ping 1 s after login, then every 2 min, only for
+// this (the nodes keep the connection alive themselves); the pong's payload is the ping's time
+const (
+	rttFirst = time.Second
+	rttEvery = 2 * time.Minute
+)
+
+// startRTT: after login, on the reading goroutine (the pong handler is the reader's)
+func (c *Conn) startRTT() {
+	c.ws.SetPongHandler(func(d string) error {
+		if len(d) == 8 {
+			sent := int64(binary.LittleEndian.Uint64([]byte(d)))
+			if rtt := time.Now().UnixNano() - sent; rtt > 0 && rtt < int64(time.Minute) {
+				atomic.StoreInt64(&c.rttNs, rtt)
+			}
+		}
+		return nil
+	})
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	if !c.closed && c.pingT == nil {
+		c.pingT = time.AfterFunc(rttFirst, c.ping)
+	}
+}
+
+func (c *Conn) ping() {
+	var b [8]byte
+	binary.LittleEndian.PutUint64(b[:], uint64(time.Now().UnixNano()))
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	if c.closed {
+		return
+	}
+	c.ws.WriteControl(websocket.PingMessage, b[:], time.Now().Add(5*time.Second))
+	c.pingT.Reset(rttEvery)
+}
+
+// rtt: the last measured round trip, 0 none
+func (c *Conn) rtt() time.Duration { return time.Duration(atomic.LoadInt64(&c.rttNs)) }
 
 func b64key(k [32]byte) string { return npf.B64(k[:]) }
 
@@ -406,6 +450,9 @@ func ignore(*Server, *Conn, *Msg) {}
 func (s *Server) gone(c *Conn) {
 	c.wmu.Lock()
 	c.closed = true
+	if c.pingT != nil {
+		c.pingT.Stop()
+	}
 	c.wmu.Unlock()
 	c.pmu.Lock()
 	c.pclosed = true

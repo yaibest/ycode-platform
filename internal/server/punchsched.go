@@ -9,11 +9,11 @@ import "time"
 // the rounds they get; every rule of when the next one comes is here.
 
 const (
-	roundsCounted   = 10              // failed rounds a call gets; then it stays on the relay
-	roundsUncounted = 14              // rounds let go (busy), without candidates or while a side was silent; then the same
-	noCandsWait     = 2 * time.Second // a side without candidates: punch_request again after this
-	busyWaitMax     = 2 * time.Second // a busy caller's round again after min(ends_in_ms, this)
-	pressureGap     = 15 * time.Second
+	roundsCounted   = 10               // failed rounds a call gets; then it stays on the relay
+	roundsUncounted = 14               // rounds let go (busy), without candidates or while a side was silent; then the same
+	noCandsWait     = 2 * time.Second  // a side without candidates: punch_request again after this
+	busyWaitMax     = 2 * time.Second  // a busy caller's round again after min(ends_in_ms, this)
+	pressureGap     = 15 * time.Second // a caller's hard-side rounds this far apart under port pressure (punchhard.go)
 	punchReqGap     = 2 * time.Second  // punch_request to the callee at most this often (one at a time)
 	resultGrace     = 10 * time.Second // a round with no result this long after its timeout failed
 )
@@ -26,7 +26,7 @@ const (
 	stopNone       = ""
 	stopP2P        = "p2p"         // punched: until path_lost
 	stopNoStrategy = "no_strategy" // skip sent: until a network change
-	stopDeferred   = "deferred"    // the plan's strategy is not run in this version: until a network or profile change
+	stopDeferred   = "deferred"    // a strategy with no executor yet (none now): until a network or profile change
 	stopWS         = "ws"          // a side on the WS relay: until udp_back
 	stopRounds     = "rounds"      // 10 failed (or 14 uncounted): for good
 	stopSecure     = "secure"      // connect_mode secure on a side: never
@@ -39,7 +39,7 @@ const (
 	evRoundFailed               // a round ended without a path (both reported, or its timeout + 10 s)
 	evEarly                     // an early failure (the round goes on)
 	evNewSrflx                  // a side's R came or moved (the relay saw it)
-	evCallerBusy                // the caller's hard side runs another round on this platform: not sent now
+	evCallerBusy                // the caller's hard side runs another round on this platform (EndsIn), or is in its pressure gap (Pressure): not sent now
 	evBusy                      // punch_result busy: the caller let the round go
 	evNoCands                   // a side has no candidates: not sent now
 	evPunched                   // a direct path
@@ -59,8 +59,8 @@ type schedEvent struct {
 	Side        int           // peer_silent / peer_back
 	PlanChanged bool          // round failed / early: the next plan differs (7.1, 7.3, 7.8)
 	S2B         bool          // the failed round was S2B (each one is new)
-	EndsIn      time.Duration // busy: ends_in_ms
-	Pressure    bool          // busy: the caller's NAT short of ports
+	EndsIn      time.Duration // busy: ends_in_ms; caller busy: what is left of the other round or of the gap
+	Pressure    bool          // caller busy: the gap of port pressure (EndsIn whole, not at most 2 s)
 }
 
 // schedule: the call's punching state the events move
@@ -72,6 +72,8 @@ type schedule struct {
 	Stop      string  // stop* ("" none)
 	Silent    [2]bool // a side heard nothing of the other (peer_silent)
 	Hard      bool    // a busy round came: the caller's later rounds count as hard
+	// TestBackoff: tests (a test_one_host platform, the caller's test_backoff_ms): every backoff this long
+	TestBackoff time.Duration
 }
 
 // action: what the event asks for. Start: a round at Wait from now (0 at once); Merge: the new srflx into the
@@ -88,6 +90,9 @@ func (st *schedule) backoff() time.Duration {
 		i = len(punchBackoff) - 1
 	}
 	st.Backoff++
+	if st.TestBackoff > 0 {
+		return st.TestBackoff
+	}
 	return punchBackoff[i]
 }
 
@@ -166,19 +171,23 @@ func (st schedule) next(ev schedEvent) (schedule, action) {
 		if !st.uncount() {
 			return st, none
 		}
-		return st, action{Start: true, Wait: busyWaitMax}
+		w := ev.EndsIn
+		switch {
+		case ev.Pressure && w > 0 && w <= pressureKeep:
+		case w <= 0 || w > busyWaitMax:
+			w = busyWaitMax
+		}
+		return st, action{Start: true, Wait: w}
 	case evBusy:
 		st.Running = false
 		st.Hard = true
 		if !st.uncount() {
 			return st, none
 		}
+		// the pressure gap is the caller's, not this call's: the next planning checks it (evCallerBusy)
 		w := ev.EndsIn
 		if w <= 0 || w > busyWaitMax {
 			w = busyWaitMax
-		}
-		if ev.Pressure {
-			w += pressureGap
 		}
 		return st, action{Start: true, Wait: w}
 	case evNoCands:

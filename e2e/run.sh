@@ -5,6 +5,7 @@
 #   e2e/run.sh                      everything (the UDP relay; restart; share code)
 #   E2E_RELAY=ws e2e/run.sh         the WS relay only (no UDP relay configured)
 #   E2E_LOG=1 e2e/run.sh            libnpf's log lines on stderr too
+#   E2E_FORCE="S3" e2e/run.sh       the hard-side strategies forced in the hole punching part (default S3 S2; "" none)
 #
 # LIBNPF_SRC: libnpf's source tree (0.9.28), default ycode's vendored copy (with ycode's patches: what the clients
 # run). It has no Monocypher of its own: built inside e2e/libnpf (MONOCYPHER_SRC, default ycode's) as ycode embeds it.
@@ -115,6 +116,21 @@ if [ "$uport" != 0 ] && [ "${E2E_P2P:-1}" != 0 ] && [ $rc = 0 ]; then
     E2E_P2P=1 E2E_CALLS="$work/platform/calls.jsonl" "$build/e2e"
     rc=$?
     set -e
+    # the hard-side strategies (E2E_FORCE, default S3 S2; "" none), each forced on the platform (--test-force-strategy,
+    # TESTS ONLY): loopback makes no hard NAT, so this checks a well-formed round of each that libnpf takes and runs
+    # (the caller opens the sockets, the callee sprays; it punches by the candidates' probes) and its numbers' limits
+    for strat in ${E2E_FORCE-S3 S2}; do
+        [ $rc = 0 ] || break
+        kill $(cat "$work/pid"); while kill -0 $(cat "$work/pid") 2>/dev/null; do sleep 0.1; done
+        echo "---- hole punching: --test-force-strategy $strat ----" >> "$work/platform.log"
+        sed "s|--test-one-host|--test-one-host --test-force-strategy $strat|" "$work/start-p2p.sh" > "$work/start-force.sh"
+        sh "$work/start-force.sh"
+        echo "== e2e hole punching, $strat forced"
+        set +e
+        E2E_P2P=1 E2E_P2P_STRATEGY=$strat E2E_CALLS="$work/platform/calls.jsonl" "$build/e2e"
+        rc=$?
+        set -e
+    done
 fi
 echo "== platform log: $work/platform.log"
 grep -E "login:|enroll:|call |account|restart|NAT probe|hole punching" "$work/platform.log" | sed 's/^/   /' | tail -40

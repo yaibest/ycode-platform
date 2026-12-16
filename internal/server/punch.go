@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"strconv"
 	"time"
@@ -14,16 +15,16 @@ import (
 // sides' profiles and candidates as they come (call, the incoming answer,
 // punch_update, punch_request's answers, the relay's R), the planner
 // (punchplan.go) and the scheduler (punchsched.go) driven by one timer per
-// call, the rounds sent, their results recorded. A call whose plan is not run
-// here (S2, S3, S4, S2B: step 4), or that fails every round, stays on the
-// relay exactly as before.
+// call, the rounds sent (each side's numbers: punchparams.go), their results
+// recorded and learned from (seen, 7.8), a caller's hard-side rounds one at a
+// time (punchhard.go). A call that fails every round, or whose plan has no
+// strategy, stays on the relay exactly as before.
 
 const (
 	roundsKept      = 32               // rounds in a call's record; past it the rest are not recorded (RoundsCut)
-	seenKept        = 16               // ports of a side's seen (punch_result) kept for step 4; past it the first 16
+	seenKept        = 16               // ports of a side's seen (punch_result) kept a call; past it the oldest go
 	punchReqTimeout = 5 * time.Second  // punch_request's answer; none: the round goes with what we have
-	s1TimeoutMs     = 8000             // S1's round (7.2)
-	startLeadMs     = 300              // start_at for S1 with lead: two unknown one-way delays (150 ms) and the margin
+	startLeadMs     = 300              // start_at later by this when a side has lead (its node starts punch_lead_ms early)
 	directLostKeep  = 10 * time.Minute // a direct call both of whose sides are gone this long ends
 )
 
@@ -31,11 +32,16 @@ var punchMsgRate = rate{16, 250 * time.Millisecond} // punch_result / punch_upda
 
 // RoundRecord: one round in the call record (compact)
 type RoundRecord struct {
-	N    int    `json:"n"`
-	S    string `json:"s"`              // S0, S1 (+h host4), skip:no_strategy
-	R    string `json:"r"`              // sent, ok, fail, early, busy, timeout
-	Ms   int    `json:"ms,omitempty"`   // the winning side's elapsed_ms
-	Path string `json:"path,omitempty"` // ok: the direct path's peer address (as the reporting side saw it)
+	N     int    `json:"n"`
+	S     string `json:"s"`              // S0, S1, S2, S3, S4, S2B (+h host4), skip:no_strategy
+	R     string `json:"r"`              // sent, ok, fail, early, busy, timeout
+	Ms    int    `json:"ms,omitempty"`   // the winning side's elapsed_ms
+	Path  string `json:"path,omitempty"` // ok: the direct path's peer address (as the reporting side saw it)
+	Hard  string `json:"hard,omitempty"` // S2 / S3 / S4: the side opening sockets, "a" (the caller) or "b"
+	Sock  int    `json:"sock,omitempty"` // its n_sockets
+	M     int    `json:"m,omitempty"`    // the sprayer's m_total
+	Range []int  `json:"range,omitempty"`
+	Sent  []int  `json:"sent,omitempty"` // probes_sent the sides reported (caller, callee; -1 none)
 }
 
 type punchSide struct {
@@ -45,7 +51,9 @@ type punchSide struct {
 	r        *net.UDPAddr // where the relay saw the call's allocation of this side bind (R)
 	proven   bool         // its pub_ip proven by a probe's proof for this side's connection
 	gotFinal bool         // this round's final result came
-	seen     []int        // ports it saw of the other side (step 4)
+	seen     []int        // ports it saw of the other side (the last seenKept)
+	learned  []int        // the range this side's NAT showed toward the other (7.8, the other's seen), nil none
+	pub      string       // its verified pub_ip in the round running ("" none)
 	natCheck bool         // nat_check sent (once a call)
 	srflx    string       // the srflx the round running gave the other side of it
 }
@@ -65,6 +73,9 @@ type punchState struct {
 	begun   bool // the first round asked for (accept)
 	lostAt  time.Time
 	logged  map[string]bool // log lines said once a call (bounded: a few keys)
+	noBrute [2]bool         // brute force off for a side (PN6; read at each round's planning)
+	hardN   int             // the round the caller's hard side runs in the platform's table (0 none)
+	waitH   bool            // waiting for the caller's hard-side round of another call to end (woken then)
 }
 
 func (k *Call) direct() bool { return k.pu.sched.Stop == stopP2P }
@@ -146,7 +157,14 @@ func (s *Server) sideOut(k *Call, side int, views [2]addrView, plat []net.IP) ([
 		pub = ""
 	}
 	out := forwardCands(cs, &views[side], &views[1-side], plat)
-	v := planSide{Nat: ps.nat, Cands: len(out), PubIP: pub, HardAfter: side == 0 && k.pu.sched.Hard}
+	v := planSide{Nat: ps.nat, Cands: len(out), PubIP: pub, HardAfter: side == 0 && k.pu.sched.Hard, NoBrute: k.pu.noBrute[side]}
+	for _, c := range ps.cands {
+		if c.T == "pred" && v.Pred == 0 {
+			if _, p, err := splitHostPort(c.A); err == nil {
+				v.Pred = p
+			}
+		}
+	}
 	if ip := net.ParseIP(pub); ip != nil && views[side].sees(ip) {
 		v.PubOK = true
 	} else {
@@ -181,8 +199,22 @@ func (s *Server) planNow(k *Call, h planHistory) (plan, [2][]cand, [2]string, [2
 	for i := 0; i < 2; i++ {
 		cs[i], pub[i], ps[i] = s.sideOut(k, i, views, plat)
 	}
+	// the ranges the sides' NATs showed toward each other: this call's rounds, else an earlier call's (7.8, a day)
+	for i := 0; i < 2; i++ {
+		ps[i].Learned = k.pu.sides[i].learned
+		if ps[i].Learned == nil {
+			ps[i].Learned = s.pt.learnedRange(learnKey(ps[i].Nat, pub[i], pub[1-i]), time.Now())
+		}
+	}
 	same := ps[0].PubOK && ps[1].PubOK && ps[0].PubIP == ps[1].PubIP || sameLAN(&views[0], &views[1])
-	return planRound(&ps[0], &ps[1], same, h), cs, pub, ps
+	p := planRound(&ps[0], &ps[1], same, h)
+	// TESTS ONLY (--test-force-strategy, with --test-one-host): this strategy in place of the table's, the callee the
+	// sprayer, the caller the socket opener (its hard-side rules then apply)
+	if f := s.cfg.TestForce; f != "" && s.cfg.TestOneHost && p.Strategy != "" && p.Skip == "" {
+		p.Strategy, p.Easy, p.ByFilter, p.Why = f, 1, false, "forced (tests)"
+		p = withParams(p, &ps[0], &ps[1], h)
+	}
+	return p, cs, pub, ps
 }
 
 // ---- the scheduler's events ----
@@ -287,7 +319,9 @@ func (s *Server) punchGo(k *Call) {
 
 // punchRound: the callee's answer to punch_request (nil none), then the round planned and sent
 func (s *Server) punchRound(k *Call, gen int, r *Msg) {
+	nb := s.noBrute(k) // (the store's lock before the call's)
 	k.mu.Lock()
+	k.pu.noBrute = nb
 	k.pu.reqOut = false
 	due := k.pu.gen == gen || k.pu.reqGo
 	k.pu.reqGo = false
@@ -335,9 +369,13 @@ func (s *Server) punchRound(k *Call, gen int, r *Msg) {
 		k.pu.round++
 		n := k.pu.round
 		k.pu.cur = p
+		k.pu.waitH = false
 		k.pu.sched, _ = k.pu.sched.next(schedEvent{Kind: evNoStrategy})
 		k.addRound(RoundRecord{N: n, S: "skip:" + p.Skip, R: "sent"})
 		k.rec.Punch = stopNoStrategy
+		if p.Why == "brute force off" {
+			k.rec.Punch = "brute_off"
+		}
 		k.mu.Unlock()
 		for i := 0; i < 2; i++ {
 			if to := s.sideConn(k, i); to != nil {
@@ -356,21 +394,49 @@ func (s *Server) punchRound(k *Call, gen int, r *Msg) {
 		s.giveUp(k)
 		return
 	}
-	// S1 needs candidates on both sides (S0: IPv6 ones)
-	for i := 0; i < 2; i++ {
-		if !hasUsable(cs[i], p.Strategy == "S0") {
+	// what each strategy needs to probe (signaling.md: S1 candidates on both sides; S2 / S3 / S4 the easy side's
+	// srflx for the hard side's sockets, the hard side's verified pub_ip for the spray; S2B both pub_ips)
+	if i := missing(p, cs, pub); i >= 0 {
+		var act action
+		k.pu.sched, act = k.pu.sched.next(schedEvent{Kind: evNoCands})
+		if act.Start {
+			s.punchArm(k, act.Wait, func() { s.punchGo(k) })
+		}
+		stop := k.pu.sched.Stop
+		if stop == stopRounds {
+			k.rec.Punch = stopRounds
+		}
+		k.mu.Unlock()
+		s.logOnce(k, "nocands", "call %s: punching (%s): %s has no candidates to probe yet: asked again in 2 s", k.id,
+			p.Strategy, map[int]string{0: "the caller", 1: "the callee"}[i])
+		s.natChecks(k, nc)
+		if stop == stopRounds {
+			s.giveUp(k)
+		}
+		return
+	}
+	// the caller's hard side: one round at a time on this platform, 15 s apart under port pressure (8)
+	who := k.a.ident()
+	now := time.Now()
+	if p.Par.hardSide() == 0 {
+		if wait, busy, gap := s.pt.hardCheck(who, k.id, now); busy {
 			var act action
-			k.pu.sched, act = k.pu.sched.next(schedEvent{Kind: evNoCands})
+			k.pu.sched, act = k.pu.sched.next(schedEvent{Kind: evCallerBusy, EndsIn: wait, Pressure: gap})
 			if act.Start {
 				s.punchArm(k, act.Wait, func() { s.punchGo(k) })
+				if !gap {
+					k.pu.waitH = true
+					s.pt.hardWait(who, k, now)
+				}
 			}
 			stop := k.pu.sched.Stop
 			if stop == stopRounds {
 				k.rec.Punch = stopRounds
 			}
 			k.mu.Unlock()
-			s.logOnce(k, "nocands", "call %s: punching: %s has no candidates to probe yet: asked again in 2 s", k.id,
-				map[int]string{0: "the caller", 1: "the callee"}[i])
+			s.logOnce(k, "callerbusy", "call %s: punching (%s): the caller's hard side %s: the round waits %v (not counted)",
+				k.id, p.Strategy, map[bool]string{true: "is in its port-pressure gap", false: "runs another call's round"}[gap],
+				wait.Round(time.Millisecond))
 			s.natChecks(k, nc)
 			if stop == stopRounds {
 				s.giveUp(k)
@@ -386,10 +452,12 @@ func (s *Server) punchRound(k *Call, gen int, r *Msg) {
 	k.pu.round++
 	n := k.pu.round
 	k.pu.cur = p
-	k.pu.started = time.Now()
+	k.pu.started = now
+	k.pu.waitH = false
 	for i := 0; i < 2; i++ {
 		k.pu.sides[i].gotFinal = false
 		k.pu.sides[i].srflx = srflxOf(cs[i])
+		k.pu.sides[i].pub = pub[i]
 	}
 	var id [8]byte
 	var key [32]byte
@@ -400,17 +468,32 @@ func (s *Server) punchRound(k *Call, gen int, r *Msg) {
 	if p.Host4 {
 		name += "+h"
 	}
-	k.addRound(RoundRecord{N: n, S: name, R: "sent"})
-	s.punchArm(k, time.Duration(s1TimeoutMs)*time.Millisecond+resultGrace, func() { s.punchTimeout(k, n) })
+	rr := RoundRecord{N: n, S: name, R: "sent", Sent: []int{-1, -1}}
+	if h := p.Par.hardSide(); h >= 0 {
+		rr.Hard, rr.Sock = map[int]string{0: "a", 1: "b"}[h], p.Par.S[h].N
+		rr.M, rr.Range = p.Par.S[1-h].M, p.Par.S[1-h].Range
+	}
+	k.addRound(rr)
+	// start_at (9): the larger one-way delay and a margin; lead: its node starts punch_lead_ms early
+	var startAt int64
+	wait := time.Duration(0)
+	if p.Par.Synced {
+		d := max(s.oneWay(k, 0), s.oneWay(k, 1)) + syncMarginMs
+		if p.Lead {
+			d += startLeadMs
+		}
+		startAt = nowMs() + d
+		wait = time.Duration(d) * time.Millisecond
+	}
+	timeout := time.Duration(p.Par.TimeoutMs) * time.Millisecond
+	s.punchArm(k, wait+timeout+resultGrace, func() { s.punchTimeout(k, n) })
+	if p.Par.hardSide() == 0 {
+		s.pt.hardBegin(who, k.id, n, now.Add(wait+timeout), now)
+		k.pu.hardN = n
+	}
 	msgs := [2]obj{}
 	for i := 0; i < 2; i++ {
-		m := obj{"call_id": k.id, "round": n, "punch_id": npf.B64(id[:]), "punch_key": npf.B64(key[:]),
-			"strategy": p.Strategy, "side": "easy", "peer": obj{"cand": cs[1-i], "pub_ip": pub[1-i]},
-			"timeout_ms": s1TimeoutMs}
-		if p.Lead {
-			m["start_at"] = nowMs() + startLeadMs
-		}
-		msgs[i] = m
+		msgs[i] = startMsg(k.id, n, npf.B64(id[:]), npf.B64(key[:]), p, i, cs[1-i], pub[1-i], startAt)
 	}
 	k.mu.Unlock()
 	for i := 0; i < 2; i++ {
@@ -418,8 +501,118 @@ func (s *Server) punchRound(k *Call, gen int, r *Msg) {
 			to.event("punch_start", msgs[i])
 		}
 	}
-	s.logf("call %s: punch round %d %s (%s), candidates %d / %d", k.id, n, name, p.Why, len(cs[0]), len(cs[1]))
+	extra := ""
+	if h := p.Par.hardSide(); h >= 0 {
+		extra = fmt.Sprintf(", %s opens %d sockets, %s sprays %d at %d/s over %s", map[int]string{0: "the caller", 1: "the callee"}[h],
+			p.Par.S[h].N, map[int]string{0: "the caller", 1: "the callee"}[1-h], p.Par.S[1-h].M, p.Par.S[1-h].PPS,
+			rangeText(p.Par.S[1-h].Range))
+	}
+	s.logf("call %s: punch round %d %s (%s), candidates %d / %d, timeout %d ms%s", k.id, n, name, p.Why, len(cs[0]), len(cs[1]),
+		p.Par.TimeoutMs, extra)
 	s.natChecks(k, nc)
+}
+
+// startMsg: punch_start for side i of the round (signaling.md: each field only where its executor reads it)
+func startMsg(call string, n int, id, key string, p plan, i int, peer []cand, peerPub string, startAt int64) obj {
+	sp := p.Par.S[i]
+	m := obj{"call_id": call, "round": n, "punch_id": id, "punch_key": key, "strategy": p.Strategy, "side": sp.Side,
+		"peer": obj{"cand": peer, "pub_ip": peerPub}, "timeout_ms": p.Par.TimeoutMs}
+	if sp.M > 0 {
+		m["m_total"], m["pps"] = sp.M, sp.PPS
+	}
+	if sp.Range != nil {
+		m["range"] = sp.Range
+	}
+	if sp.N > 0 {
+		m["n_sockets"] = sp.N
+	}
+	if sp.PeerDelta != 0 {
+		m["peer_delta"] = sp.PeerDelta
+	}
+	if sp.PeerN > 0 {
+		m["peer_n"] = sp.PeerN
+	}
+	if p.Strategy == "S2B" {
+		m["window"], m["passes"] = p.Par.Window, p.Par.Passes
+	}
+	if p.Par.Synced {
+		at := startAt
+		if sp.Early {
+			at -= hardEarlyMs
+		}
+		m["start_at"] = at
+	}
+	return m
+}
+
+func rangeText(r []int) string {
+	if r == nil {
+		return "every port"
+	}
+	return fmt.Sprintf("%d-%d", r[0], r[1])
+}
+
+// missing: the side lacking what the plan's strategy probes, -1 none
+func missing(p plan, cs [2][]cand, pub [2]string) int {
+	switch p.Strategy {
+	case "S2", "S3", "S4":
+		h := p.Par.hardSide()
+		if h < 0 {
+			return 0
+		}
+		if srflxOf(cs[1-h]) == "" { // the hard side's sockets probe the easy side's srflx
+			return 1 - h
+		}
+		if pub[h] == "" { // the spray's target
+			return h
+		}
+	case "S2B":
+		for i := 0; i < 2; i++ {
+			if pub[i] == "" {
+				return i
+			}
+		}
+	default:
+		for i := 0; i < 2; i++ {
+			if !hasUsable(cs[i], p.Strategy == "S0") {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// oneWay: side's one-way delay to this platform in ms (half its connection's measured round trip; 150 unknown)
+func (s *Server) oneWay(k *Call, side int) int64 {
+	c := s.sideConn(k, side)
+	if c == nil {
+		return oneWayUnknown
+	}
+	rtt := c.rtt()
+	if rtt <= 0 {
+		return oneWayUnknown
+	}
+	return min(int64(rtt/time.Millisecond)/2, oneWayMax)
+}
+
+// hardRelease: the caller's hard-side round of this call is over (k.mu held): the calls waiting for it go on
+func (s *Server) hardRelease(k *Call) {
+	if k.pu.hardN == 0 {
+		return
+	}
+	s.pt.hardEnd(k.a.ident(), k.id, k.pu.hardN, time.Now(), s.punchWake)
+	k.pu.hardN = 0
+}
+
+// punchWake: the caller's other round ended: a call waiting for it plans its round now
+func (s *Server) punchWake(k *Call) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.state != csAccepted || !k.pu.waitH || k.pu.sched.Running || k.pu.sched.Stop != stopNone {
+		return
+	}
+	k.pu.waitH = false
+	s.punchArm(k, 0, func() { s.punchGo(k) })
 }
 
 func hasUsable(cs []cand, v6 bool) bool {
@@ -489,6 +682,18 @@ func (k *Call) addRound(r RoundRecord) {
 	k.rec.Rounds = append(k.rec.Rounds, r)
 }
 
+// setSent: side's probes_sent in round n's record (k.mu held; the larger of what it reported)
+func (k *Call) setSent(n, side, sent int) {
+	for i := len(k.rec.Rounds) - 1; i >= 0; i-- {
+		if r := &k.rec.Rounds[i]; r.N == n {
+			if len(r.Sent) == 2 && sent > r.Sent[side] {
+				r.Sent[side] = sent
+			}
+			return
+		}
+	}
+}
+
 // setRound: the result of round n in the record (k.mu held)
 func (k *Call) setRound(n int, res string, ms int, path string) {
 	for i := len(k.rec.Rounds) - 1; i >= 0; i-- {
@@ -535,16 +740,22 @@ func (s *Server) punchTimeout(k *Call, n int) {
 	s.roundFailed(k)
 }
 
+// failHist: what a failed round of cur teaches the call's next plans (7.1: S1 by filtering, host4; 7.3: a guessed
+// range, S2)
+func failHist(cur plan, h planHistory) planHistory {
+	h.FilterS1Failed = h.FilterS1Failed || cur.ByFilter
+	h.Host4Failed = h.Host4Failed || cur.Host4
+	h.RangeMissed = h.RangeMissed || cur.Par.Guessed
+	h.S2Failed = h.S2Failed || cur.Strategy == "S2"
+	return h
+}
+
 // roundFailed: the round running ended without a path: the history, whether the next plan differs, the event
 func (s *Server) roundFailed(k *Call) {
 	k.mu.Lock()
 	cur := k.pu.cur
-	if cur.ByFilter {
-		k.pu.hist.FilterS1Failed = true
-	}
-	if cur.Host4 {
-		k.pu.hist.Host4Failed = true
-	}
+	k.pu.hist = failHist(cur, k.pu.hist)
+	s.hardRelease(k)
 	next, _, _, _ := s.planNow(k, k.pu.hist)
 	ev := schedEvent{Kind: evRoundFailed, PlanChanged: next.key() != cur.key(), S2B: cur.Strategy == "S2B"}
 	k.mu.Unlock()
@@ -564,16 +775,19 @@ func (s *Server) roundFailed(k *Call) {
 // ---- the nodes' messages ----
 
 type punchResult struct {
-	Round     int   `json:"round"`
-	OK        bool  `json:"ok"`
-	Early     bool  `json:"early"`
-	Busy      bool  `json:"busy"`
-	EndsInMs  int64 `json:"ends_in_ms"`
-	Pressure  bool  `json:"pressure"`
-	HardAgoMs int64 `json:"hard_ago_ms"`
-	ElapsedMs int   `json:"elapsed_ms"`
-	Seen      []int `json:"seen"`
-	Path      struct {
+	Round      int    `json:"round"`
+	OK         bool   `json:"ok"`
+	Early      bool   `json:"early"`
+	Busy       bool   `json:"busy"`
+	EndsInMs   int64  `json:"ends_in_ms"`
+	Pressure   bool   `json:"pressure"`
+	HardAgoMs  *int64 `json:"hard_ago_ms"`
+	ElapsedMs  int    `json:"elapsed_ms"`
+	ProbesSent *int   `json:"probes_sent"`
+	Seen       []int  `json:"seen"`
+	TestGapMs  int64  `json:"test_gap_ms"`     // tests (a test_one_host platform only): the pressure gap
+	TestBackMs int64  `json:"test_backoff_ms"` // ... and the backoff between rounds
+	Path       struct {
 		Local string `json:"local"`
 		Peer  string `json:"peer"`
 	} `json:"path"`
@@ -594,14 +808,50 @@ func (s *Server) onPunchResult(c *Conn, m *Msg) {
 		return
 	}
 	ps := &k.pu.sides[side]
-	if len(d.Seen) > 0 && len(ps.seen) < seenKept {
-		for _, p := range d.Seen {
-			if p >= 1 && p <= 65535 && len(ps.seen) < seenKept {
+	n := d.Round
+	if d.ProbesSent != nil && *d.ProbesSent >= 0 {
+		k.setSent(n, side, *d.ProbesSent)
+	}
+	// seen: the other side's NAT toward this one (7.8): the range it shows, for this call and the next between the
+	// same two public addresses (a day)
+	if len(d.Seen) > 0 {
+		for i, p := range d.Seen {
+			if p >= 1 && p <= 65535 && i < seenKept {
 				ps.seen = append(ps.seen, p)
 			}
 		}
+		if len(ps.seen) > seenKept {
+			ps.seen = append([]int(nil), ps.seen[len(ps.seen)-seenKept:]...)
+		}
+		o := &k.pu.sides[1-side]
+		if r := learnRange(ps.seen, o.nat); r != nil {
+			o.learned = r
+			s.pt.learn(learnKey(o.nat, o.pub, ps.pub), r, time.Now())
+		}
 	}
-	n := d.Round
+	// the caller's sign of port pressure: its hard-side rounds kept apart (8); the tests' gap and backoff
+	if side == 0 {
+		var gap time.Duration
+		if s.cfg.TestOneHost {
+			if d.TestGapMs > 0 && d.TestGapMs <= 600000 {
+				gap = time.Duration(d.TestGapMs) * time.Millisecond
+			}
+			if d.TestBackMs > 0 && d.TestBackMs <= 600000 {
+				k.pu.sched.TestBackoff = time.Duration(d.TestBackMs) * time.Millisecond
+			}
+		}
+		if d.Pressure {
+			ago := int64(-1)
+			if d.HardAgoMs != nil {
+				ago = *d.HardAgoMs
+			}
+			var ends time.Duration
+			if d.Busy && d.EndsInMs > 0 && d.EndsInMs <= 600000 {
+				ends = time.Duration(d.EndsInMs) * time.Millisecond
+			}
+			s.pt.hardPressure(k.a.ident(), ago, ends, gap, time.Now())
+		}
+	}
 	switch {
 	case d.OK:
 		path := clip(d.Path.Peer, 64)
@@ -617,6 +867,7 @@ func (s *Server) onPunchResult(c *Conn, m *Msg) {
 		}
 		k.rec.Punch = stopP2P
 		k.punchStop()
+		s.hardRelease(k)
 		strat := k.pu.cur.Strategy
 		k.mu.Unlock()
 		s.punchEvent(k, schedEvent{Kind: evPunched}, side)
@@ -625,6 +876,9 @@ func (s *Server) onPunchResult(c *Conn, m *Msg) {
 		}
 	case d.Busy && side == 0:
 		k.setRound(n, "busy", 0, "")
+		s.hardRelease(k)
+		k.pu.waitH = true // (its node's other punch may be one of this platform's: woken when it ends)
+		s.pt.hardWait(k.a.ident(), k, time.Now())
 		k.mu.Unlock()
 		if to := s.other(k, 0); to != nil {
 			to.event("punch_info", obj{"call_id": k.id, "round": n, "stop": true})
@@ -632,14 +886,13 @@ func (s *Server) onPunchResult(c *Conn, m *Msg) {
 		s.punchEvent(k, schedEvent{Kind: evBusy, EndsIn: time.Duration(d.EndsInMs) * time.Millisecond, Pressure: d.Pressure}, 0)
 	case d.Early:
 		cur := k.pu.cur
-		h := k.pu.hist
-		h.FilterS1Failed = h.FilterS1Failed || cur.ByFilter
-		h.Host4Failed = h.Host4Failed || cur.Host4
+		h := failHist(cur, k.pu.hist)
 		next, _, _, _ := s.planNow(k, h)
 		changed := next.key() != cur.key()
 		if changed {
 			k.pu.hist = h
 			k.setRound(n, "early", 0, "")
+			s.hardRelease(k) // (replaced by the next round: the node ends this one at its punch_start)
 		}
 		k.mu.Unlock()
 		if changed {
