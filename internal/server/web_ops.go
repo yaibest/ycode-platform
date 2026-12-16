@@ -419,6 +419,9 @@ type auditRec struct {
 }
 
 func (s *Server) audit(who, what, target, ip string) {
+	if s.store.Shut() {
+		return
+	}
 	b, _ := json.Marshal(auditRec{At: nowS(), Who: who, What: what, Target: target, IP: ip})
 	f, err := os.OpenFile(filepath.Join(s.cfg.Data, "audit.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
 	if err != nil {

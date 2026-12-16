@@ -188,6 +188,7 @@ func (s *Server) Stop() {
 	}
 	s.relay.close()
 	close(s.done)
+	s.store.Close() // (last: a connection's goroutine finishing now writes nothing)
 }
 
 func selfSigned() (tls.Certificate, error) {

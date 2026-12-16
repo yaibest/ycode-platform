@@ -17,6 +17,25 @@ type Store struct {
 	calls *os.File
 	mtime time.Time // of the file as last read or written: another writer (the account command) is read again
 	S     State
+	shut  bool // the server stopped: nothing written any more (a connection's goroutine may still come by)
+}
+
+// Close: after the server's Stop, writes are dropped (the state stays readable); the calls file closed
+func (s *Store) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.shut = true
+	if s.calls != nil {
+		s.calls.Close()
+		s.calls = nil
+	}
+}
+
+// Shut: whether the server stopped (the audit log's writer asks)
+func (s *Store) Shut() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.shut
 }
 
 type State struct {
@@ -213,7 +232,7 @@ func (s *Store) Do(fn func(st *State) bool) error {
 	if fi, err := os.Stat(s.path); err == nil && !fi.ModTime().Equal(s.mtime) {
 		s.load()
 	}
-	if !fn(&s.S) {
+	if !fn(&s.S) || s.shut {
 		return nil
 	}
 	b, err := json.Marshal(&s.S)
@@ -254,7 +273,9 @@ type CallRecord struct {
 func (s *Store) Record(r *CallRecord) {
 	b, _ := json.Marshal(r)
 	s.mu.Lock()
-	s.calls.Write(append(b, '\n'))
+	if s.calls != nil {
+		s.calls.Write(append(b, '\n'))
+	}
 	s.mu.Unlock()
 }
 
