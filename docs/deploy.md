@@ -144,7 +144,7 @@ The same script takes options. Nothing is asked when options are given (CI, Ansi
 ```sh
 # the platform, a certificate from Let's Encrypt
 ... | sudo sh -s -- --domain plat.example.com --admin you@example.com [--name "My platform"]
-# behind a WAF or proxy on this machine: plain HTTP on 127.0.0.1:8080, the proxy's X-Forwarded-For believed
+# behind a reverse proxy on this machine: plain HTTP on 172.17.0.1:8080 (Docker's bridge; 127.0.0.1 without Docker)
 ... | sudo sh -s -- --public plat.example.com --behind-proxy --admin you@example.com
 #   the proxy on another machine: --bind 0.0.0.0 --trust-proxy 10.0.0.5        another local port: --listen-port 9000
 #   this machine's nginx too: --nginx --cert fullchain.pem --key privkey.pem   (nginx's certificate)
@@ -178,17 +178,31 @@ What the platform does behind one (`serve --behind-proxy`):
   client is the rightmost address that is not a proxy of yours. Anything a client writes into the header itself is
   further left and ignored. Without a trusted proxy every client would look like the proxy: limits per IP would
   count everyone together, and relay servers could not tell their address.
-- The installer's defaults:
-  - the proxy on this machine: listen on `127.0.0.1:8080` and trust `127.0.0.1`. A container also trusts Docker's
-    bridge networks `172.16.0.0/12`, since connections reach it through Docker;
-  - the proxy elsewhere: `--bind 0.0.0.0 --trust-proxy <its IP>`. Then firewall the local port so only the proxy
+- Where it listens, the wizard asks where the proxy runs:
+  - **On this machine, with Docker here**: on Docker's bridge address, `172.17.0.1:8080` (the address `docker0`
+    has: `172.17.0.1` unless Docker was set up otherwise). The upstream is `http://172.17.0.1:8080` for every kind of
+    proxy. A program on this machine reaches that address, and so does a container on any Docker network: a proxy
+    in a container (a WAF, Nginx Proxy Manager, Traefik, ...) cannot use `127.0.0.1`, which is the container's own.
+    The internet does not reach it. It trusts `127.0.0.1` and Docker's networks (`172.16.0.0/12`, plus any Docker
+    network here in `192.168.x` or `10.x`): a proxy in a container connects from its own network's address. The
+    service starts after Docker (the address is Docker's); a container uses the host's network and listens there
+    itself.
+  - **On this machine, no Docker**: `127.0.0.1:8080`, trusting `127.0.0.1`.
+  - **On another machine**: `--bind 0.0.0.0 --trust-proxy <its IP>`. Then firewall the local port so only the proxy
     reaches it.
+  - **Your own**: the address to listen on and the proxies to believe.
+- **ufw**: its deny-incoming also stops a container reaching this machine. When ufw is on, the installer offers to
+  allow Docker's networks to that one port (`ufw allow from 172.16.0.0/12 to 172.17.0.1 port 8080 proto tcp`), and
+  an uninstall removes the rule again.
+- Without questions: `--behind-proxy` listens on Docker's bridge when there is one, else on `127.0.0.1`;
+  `--bind ADDRESS` (or `--bind docker0`) and `--trust-proxy LIST` say otherwise.
 
 ### What the proxy must do
 
 The installer prints this list with your addresses filled in:
 
-1. **A site** for your domain with its certificate (HTTPS), everything forwarded to `http://127.0.0.1:8080`.
+1. **A site** for your domain with its certificate (HTTPS), everything forwarded to the platform: `http://172.17.0.1:8080`
+   (or `http://127.0.0.1:8080` on a machine without Docker; the installer prints the one it chose).
 2. **WebSocket upgrades passed** and kept open: an idle timeout of an hour, not a minute.
 3. **The client's address in `X-Forwarded-For`.**
 4. **If the proxy also protects** (a WAF, bot checks, challenges, rate limits, a CDN's security rules): let these
@@ -205,7 +219,11 @@ The installer prints this list with your addresses filled in:
 - a WebSocket upgrade on `/sig` (it must answer `101`);
 - whether the client's address comes through.
 
-Set the proxy up, then press Enter to check (`s` skips). Each check that fails says what to look at.
+First it asks the platform at its upstream address from this machine, so a failure is told apart: the platform, or
+the proxy. Set the proxy up, then press Enter to check (`s` skips). Each check that fails says what to look at.
+From the server itself, a containerized proxy may see the request after Docker's address translation, so the
+client's address can show a local one there. Then open `https://your-domain/api/whoami` on another computer: it
+must show that computer's public IP.
 
 ### Examples
 
@@ -213,7 +231,8 @@ Set the proxy up, then press Enter to check (`s` skips). Each check that fails s
 (or `--nginx --cert C --key K` without questions). It writes `/etc/nginx/conf.d/ycode-platform.conf` (or
 `sites-available` plus a link), backing up a file already there. It checks the file with `nginx -t` before a
 reload; if nginx refuses it, the file is set aside as `.failed` and nothing else in nginx changes. Then it checks
-through it at once. The site, to write yourself as well:
+through it at once. The site, to write yourself as well (`proxy_pass` to where the platform listens: `172.17.0.1`
+with Docker here, `127.0.0.1` without):
 
 ```nginx
 map $http_upgrade $ycode_connection_upgrade { default upgrade; '' close; }
@@ -225,7 +244,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/plat.example.com/privkey.pem;
     client_max_body_size 8m;
     location / {
-        proxy_pass http://127.0.0.1:8080;
+        proxy_pass http://172.17.0.1:8080;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $ycode_connection_upgrade;
@@ -244,12 +263,13 @@ server {
 
 ```
 plat.example.com {
-    reverse_proxy 127.0.0.1:8080
+    reverse_proxy 172.17.0.1:8080
 }
 ```
 
-**A WAF with a console**: add the site and its certificate, set the upstream to the platform's address, turn
-WebSocket on with a long timeout, and add an allow rule for the paths in step 4.
+**A WAF with a console** (often running in Docker on the same machine): add the site and its certificate, set
+the upstream to `http://172.17.0.1:8080`, turn WebSocket on with a long timeout, and add an allow rule for the paths
+in step 4.
 
 **A CDN** (such as Cloudflare): trust its address ranges with `--trust-proxy`, or put a proxy of yours in between.
 Keep UDP 3478 on an address the CDN does not proxy.
@@ -273,12 +293,13 @@ docker run -d --name ycode-platform --restart unless-stopped -v ycode-platform:/
 docker logs ycode-platform        # the first administrator's password, once
 ```
 
-Behind a proxy on this machine:
+Behind a proxy on this machine (the host's network, listening on Docker's bridge address):
 
 ```sh
-docker run -d --name ycode-platform --restart unless-stopped -v ycode-platform:/data \
-    -p 127.0.0.1:8080:443 -p 3478:3478/udp -e YCP_PUBLIC=plat.example.com -e YCP_BEHIND_PROXY=1 \
-    -e YCP_TRUST_PROXY=127.0.0.1,172.16.0.0/12 -e YCP_ADMIN=you@example.com ghcr.io/yaibest/ycode-platform:latest
+docker run -d --name ycode-platform --restart unless-stopped -v ycode-platform:/data --network host \
+    -e YCP_PUBLIC=plat.example.com -e YCP_BEHIND_PROXY=1 -e YCP_TRUST_PROXY=127.0.0.1,::1,172.16.0.0/12 \
+    -e YCP_ADMIN=you@example.com ghcr.io/yaibest/ycode-platform:latest \
+    serve --data /data --listen 172.17.0.1:8080 --udp :3478
 ```
 
 `compose.yaml` in the repository is the first one. The settings come from the environment:
@@ -357,7 +378,7 @@ mean to.
 | What you see | Look at |
 |---|---|
 | the service does not start | `systemctl status ycode-platform`, `journalctl -u ycode-platform -n 100` (a container: `docker logs ycode-platform`) |
-| is it up? | `curl -k https://127.0.0.1/healthz`; behind a proxy `curl http://127.0.0.1:8080/healthz`, then `curl https://plat.example.com/healthz` |
+| is it up? | `curl -k https://127.0.0.1/healthz`; behind a proxy `curl http://172.17.0.1:8080/healthz` (or `127.0.0.1`), then `curl https://plat.example.com/healthz` |
 | Let's Encrypt fails | the domain points here (`dig +short plat.example.com`); TCP 443 is reachable from outside; the log says why |
 | behind a WAF: YCode cannot connect | the WebSocket check: `curl -i -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' https://plat.example.com/sig` must answer `101`; a challenge page or `403` means the WAF blocks YCode's paths (allow them) |
 | the platform sees the proxy's address | `curl https://plat.example.com/api/whoami` shows the proxy: it must set `X-Forwarded-For`, and `--trust-proxy` must name its address (a container: Docker's bridge too) |

@@ -116,7 +116,7 @@ curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/in
 ```sh
 # 平台，Let's Encrypt 证书
 ... | sudo sh -s -- --domain plat.example.com --admin you@example.com [--name "我的平台"]
-# 放在这台机器上的 WAF / 代理后面：明文 HTTP 监听 127.0.0.1:8080，信任代理的 X-Forwarded-For
+# 放在这台机器上的反向代理后面：明文 HTTP 监听 172.17.0.1:8080（Docker 网桥；没有 Docker 时 127.0.0.1）
 ... | sudo sh -s -- --public plat.example.com --behind-proxy --admin you@example.com
 #   代理在另一台机器上：--bind 0.0.0.0 --trust-proxy 10.0.0.5      换本机端口：--listen-port 9000
 #   顺便写好这台机器的 nginx：--nginx --cert fullchain.pem --key privkey.pem（nginx 用的证书）
@@ -143,15 +143,19 @@ curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/in
 
 - 它用明文 HTTP 监听，给 YCode 的地址仍然是对外端口上的 `wss://`。
 - 它只信任 `--trust-proxy`（`YCP_TRUST_PROXY`）里列出的代理发来的 `X-Forwarded-For`。对这些请求，客户端是从右往左第一个不属于你的代理的地址；客户端自己往这个头里写的东西在更左边，不会被采信。没有可信代理时，所有客户端看起来都是代理：按 IP 的限制会把所有人算在一起，中转服务器也猜不出自己的地址。
-- 安装程序的默认值：
-  - 代理在这台机器上：监听 `127.0.0.1:8080`，信任 `127.0.0.1`。装成容器时再加上 Docker 的网桥网段 `172.16.0.0/12`，因为连接要经过 Docker 才到容器。
-  - 代理在别的机器上：用 `--bind 0.0.0.0 --trust-proxy <它的 IP>`，并用防火墙限定只有代理能访问这个本机端口。
+- 监听在哪里，向导会先问代理在哪里运行：
+  - **这台机器上，并且装了 Docker**：监听 Docker 的网桥地址 `172.17.0.1:8080`（`docker0` 的地址，没改过 Docker 配置时就是 `172.17.0.1`）。不管是哪种代理，上游都填 `http://172.17.0.1:8080`。本机的程序能访问这个地址，任何 Docker 网络里的容器也能访问；代理在容器里时（WAF、Nginx Proxy Manager、Traefik 等）不能用 `127.0.0.1`，那是容器自己的回环地址。外网访问不到这个地址。信任 `127.0.0.1` 和 Docker 的网段（`172.16.0.0/12`，以及这台机器上 `192.168.x`、`10.x` 的 Docker 网络），因为容器里的代理用的是它自己网络里的地址。服务在 Docker 之后启动（这个地址是 Docker 建的）；装成容器时使用主机网络，自己监听这个地址。
+  - **这台机器上，没有 Docker**：监听 `127.0.0.1:8080`，信任 `127.0.0.1`。
+  - **另一台机器上**：用 `--bind 0.0.0.0 --trust-proxy <它的 IP>`，并用防火墙限定只有代理能访问这个本机端口。
+  - **自己填**：监听地址和信任的代理。
+- **ufw**：它的默认拒绝入站也会拦住容器访问这台机器。ufw 启用时，安装程序会提议只给这一个端口放行 Docker 网段（`ufw allow from 172.16.0.0/12 to 172.17.0.1 port 8080 proto tcp`），卸载时再删掉这条规则。
+- 不问问题时：`--behind-proxy` 有 Docker 网桥时监听它，否则监听 `127.0.0.1`；用 `--bind 地址`（或 `--bind docker0`）和 `--trust-proxy 列表` 指定别的。
 
 ### 代理要做到什么
 
 安装程序会把下面这份清单和你的地址一起打印出来：
 
-1. **一个站点**：你的域名，配好证书（HTTPS），所有请求转发到 `http://127.0.0.1:8080`。
+1. **一个站点**：你的域名，配好证书（HTTPS），所有请求转发到平台：`http://172.17.0.1:8080`（没有 Docker 的机器上是 `http://127.0.0.1:8080`；安装程序会打印它选的那个）。
 2. **转发 WebSocket 升级**并保持连接：空闲超时设成一小时，不要一分钟。
 3. **把客户端地址放进 `X-Forwarded-For`**。
 4. **如果代理还带防护**（WAF、人机验证、挑战、频率限制、CDN 的安全规则）：放行下面这些路径。它们是 YCode 和中转服务器的加密 WebSocket 和接口调用，不是浏览器，答不了验证：
@@ -165,7 +169,7 @@ curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/in
 - `/sig` 上的 WebSocket 升级（必须返回 `101`）；
 - 客户端地址能不能传过来。
 
-配好代理后按回车检查（`s` 跳过）。哪一项没过，它会说该看哪里。
+检查之前，它先在本机按上游地址访问一次平台，这样出问题时能分清是平台还是代理。配好代理后按回车检查（`s` 跳过）。哪一项没过，它会说该看哪里。在服务器本机检查时，容器里的代理看到的请求可能经过了 Docker 的地址转换，客户端地址会显示成本地地址；这时请在另一台电脑上打开 `https://你的域名/api/whoami`，显示的应是那台电脑的公网 IP。
 
 ### 示例
 
@@ -175,7 +179,7 @@ curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/in
 2. 用 `nginx -t` 检查后才重新加载；nginx 不接受时，这份文件改名为 `.failed` 放在一边，nginx 的其他配置不动；
 3. 马上经它检查一遍。
 
-自己写也可以照这份：
+自己写也可以照这份（`proxy_pass` 填平台监听的地址：装了 Docker 时是 `172.17.0.1`，没有时是 `127.0.0.1`）：
 
 ```nginx
 map $http_upgrade $ycode_connection_upgrade { default upgrade; '' close; }
@@ -187,7 +191,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/plat.example.com/privkey.pem;
     client_max_body_size 8m;
     location / {
-        proxy_pass http://127.0.0.1:8080;
+        proxy_pass http://172.17.0.1:8080;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $ycode_connection_upgrade;
@@ -206,11 +210,11 @@ server {
 
 ```
 plat.example.com {
-    reverse_proxy 127.0.0.1:8080
+    reverse_proxy 172.17.0.1:8080
 }
 ```
 
-**有控制台的 WAF**：添加站点和证书，上游填平台的地址，开启 WebSocket 并把超时设长，再给第 4 步里的路径加一条放行规则。
+**有控制台的 WAF**（常常和平台在同一台机器的 Docker 里）：添加站点和证书，上游填 `http://172.17.0.1:8080`，开启 WebSocket 并把超时设长，再给第 4 步里的路径加一条放行规则。
 
 **CDN**（例如 Cloudflare）：用 `--trust-proxy` 信任它的地址段，或者中间再放一层你自己的代理。UDP 3478 放在不经 CDN 代理的地址上。
 
@@ -232,12 +236,13 @@ docker run -d --name ycode-platform --restart unless-stopped -v ycode-platform:/
 docker logs ycode-platform        # 第一个管理员的密码，只显示一次
 ```
 
-放在这台机器上的代理后面：
+放在这台机器上的代理后面（主机网络，监听 Docker 的网桥地址）：
 
 ```sh
-docker run -d --name ycode-platform --restart unless-stopped -v ycode-platform:/data \
-    -p 127.0.0.1:8080:443 -p 3478:3478/udp -e YCP_PUBLIC=plat.example.com -e YCP_BEHIND_PROXY=1 \
-    -e YCP_TRUST_PROXY=127.0.0.1,172.16.0.0/12 -e YCP_ADMIN=you@example.com ghcr.io/yaibest/ycode-platform:latest
+docker run -d --name ycode-platform --restart unless-stopped -v ycode-platform:/data --network host \
+    -e YCP_PUBLIC=plat.example.com -e YCP_BEHIND_PROXY=1 -e YCP_TRUST_PROXY=127.0.0.1,::1,172.16.0.0/12 \
+    -e YCP_ADMIN=you@example.com ghcr.io/yaibest/ycode-platform:latest \
+    serve --data /data --listen 172.17.0.1:8080 --udp :3478
 ```
 
 仓库里的 `compose.yaml` 是第一种。设置从环境变量来：
@@ -315,7 +320,7 @@ docker run --rm -v ycode-platform:/data -v "$PWD":/b alpine tar czf /b/ycode-pla
 | 现象 | 看哪里 |
 |---|---|
 | 服务起不来 | `systemctl status ycode-platform`，`journalctl -u ycode-platform -n 100`（容器：`docker logs ycode-platform`） |
-| 起来了没有 | `curl -k https://127.0.0.1/healthz`；在代理后面时先 `curl http://127.0.0.1:8080/healthz`，再 `curl https://plat.example.com/healthz` |
+| 起来了没有 | `curl -k https://127.0.0.1/healthz`；在代理后面时先 `curl http://172.17.0.1:8080/healthz`（或 `127.0.0.1`），再 `curl https://plat.example.com/healthz` |
 | Let's Encrypt 申请失败 | 域名是否解析到这里（`dig +short plat.example.com`）；公网能否访问 TCP 443；日志会写原因 |
 | 在 WAF 后面 YCode 连不上 | 检查 WebSocket：`curl -i -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' https://plat.example.com/sig` 必须返回 `101`；返回验证页或 `403` 说明 WAF 拦了 YCode 的路径（放行它们） |
 | 平台看到的是代理的地址 | `curl https://plat.example.com/api/whoami` 显示的是代理：代理要设置 `X-Forwarded-For`，`--trust-proxy` 要包含它的地址（容器还要包含 Docker 网桥） |

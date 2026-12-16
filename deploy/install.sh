@@ -166,6 +166,21 @@ port_user() {   # who listens on a TCP port now ("" none, or a process name)
     command -v ss >/dev/null || return 0
     ss -Hltnp "sport = :$1" 2>/dev/null | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -1
 }
+docker0_ip() {   # Docker's default bridge on this machine (172.17.0.1 unless changed), "" none
+    ip -4 -o addr show docker0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1
+}
+docker_extra_nets() {   # Docker networks here outside 172.16.0.0/12 (its other pools: 192.168.x, 10.x), comma-separated
+    has_docker || return 0
+    docker network ls -q 2>/dev/null | xargs -r docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null \
+        | tr ' ' '\n' | grep -E '^(192\.168|10)\.' | sort -u | paste -sd, -
+}
+local_trust() {   # the proxies to believe for a proxy on this machine reaching the platform at $1
+    case "$1" in
+        127.0.0.1) printf '127.0.0.1,::1' ;;
+        *) x=$(docker_extra_nets); printf '127.0.0.1,::1,172.16.0.0/12%s' "${x:+,$x}" ;;   # (a proxy in a container comes from its own network)
+    esac
+}
+ufw_active() { command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; }
 image_tag() {   # the images of this release ("latest" when this script is not a release's)
     if [ -n "$tag" ]; then printf '%s' "$tag"; return; fi
     t=$(printf '%s' "$RELEASE_BASE" | sed -n 's|.*/download/v\{0,1\}\([0-9][^/]*\)$|\1|p')
@@ -220,17 +235,28 @@ wizard_platform() {
            public=$(bare_host "$public"); public=${public%%:*}
            ask_port port "$(T "The proxy's public HTTPS port" "代理对外的 HTTPS 端口")" 443
            ask_port lport "$(T "The local port the proxy forwards to (plain HTTP and WebSocket)" "代理转发到的本机端口（明文 HTTP 和 WebSocket）")" 8080
-           if yesno "$(T "Is the proxy on this machine?" "代理就在这台机器上吗？")" y; then
-               bind=127.0.0.1; trust=127.0.0.1,::1
-               [ $method = docker ] && trust="$trust,172.16.0.0/12"   # (into a container the connection comes from Docker's bridge)
-               if command -v nginx >/dev/null 2>&1; then   # (a convenience: the proxy here is nginx and it may write its site)
-                   yesno "$(T "nginx is installed here: write its site for the platform (checked with nginx -t first)? No: you set up your proxy yourself" "这台机器装了 nginx：要帮你写好它的站点配置吗（先用 nginx -t 检查）？选否：你自己配置代理")" n && nginx=1
-               fi
+           d0=$(docker0_ip)
+           [ -z "$d0" ] && [ $method = docker ] && d0=172.17.0.1   # (Docker installed first: its default bridge)
+           if [ -n "$d0" ]; then
+               l1="$(T "On this machine, a program or in a Docker container (SafeLine, Nginx Proxy Manager, Traefik ...): the upstream is http://$d0:$lport" "这台机器上，普通程序或 Docker 容器里都行（例如雷池、Nginx Proxy Manager、Traefik）：上游填 http://$d0:$lport")"
            else
-               ask_until pip "$(T "The proxy's IP address (as this machine sees it)" "代理的 IP 地址（这台机器看到的）")" "" valid_ip "$(T "an IP address" "请输入 IP 地址")"
-               bind=0.0.0.0; trust=$pip
-               warn "$(T "TCP $lport is then open on every address: let only $pip reach it (the firewall)" "这样 TCP $lport 在所有地址上监听：请用防火墙只允许 $pip 访问")"
+               l1="$(T "On this machine, a program (nginx, Caddy ...): the upstream is http://127.0.0.1:$lport (no Docker here)" "这台机器上，普通程序（nginx、Caddy 等）：上游填 http://127.0.0.1:$lport（这里没有 Docker）")"
            fi
+           choose where "$(T "Where the proxy runs:" "代理在哪里运行：")" 1 "$l1" \
+               "$(T "On another machine" "另一台机器上")" \
+               "$(T "I give the address to listen on and the proxies to believe" "我自己填监听地址和信任的代理")"
+           case $where in
+               1) bind=${d0:-127.0.0.1}; trust=$(local_trust "$bind")
+                  [ -n "$d0" ] && dim "$(T "$d0 is Docker's bridge: programs here and every container reach it, the internet does not" "$d0 是 Docker 的网桥地址：本机程序和任何容器都能访问，外网访问不到")"
+                  if command -v nginx >/dev/null 2>&1; then   # (a convenience: the proxy here is nginx and it may write its site)
+                      yesno "$(T "nginx is installed here: write its site for the platform (checked with nginx -t first)? No: you set up your proxy yourself" "这台机器装了 nginx：要帮你写好它的站点配置吗（先用 nginx -t 检查）？选否：你自己配置代理")" n && nginx=1
+                  fi ;;
+               2) ask_until pip "$(T "The proxy's IP address (as this machine sees it)" "代理的 IP 地址（这台机器看到的）")" "" valid_ip "$(T "an IP address" "请输入 IP 地址")"
+                  bind=0.0.0.0; trust=$pip
+                  warn "$(T "TCP $lport is then open on every address: let only $pip reach it (the firewall)" "这样 TCP $lport 在所有地址上监听：请用防火墙只允许 $pip 访问")" ;;
+               3) ask_until bind "$(T "The address to listen on (an IP of this machine; 0.0.0.0 all)" "监听地址（这台机器的 IP；0.0.0.0 表示全部）")" "${d0:-127.0.0.1}" valid_ip "$(T "an IP address" "请输入 IP 地址")"
+                  ask trust "$(T "The proxies to believe (IPs or CIDRs, comma-separated; empty: none)" "信任的代理（IP 或 CIDR，逗号分隔；留空：不信任）")" "$([ "$bind" = 0.0.0.0 ] || local_trust "$bind")" ;;
+           esac
            if [ $nginx = 1 ]; then
                ask_file cert "$(T "The certificate for $public, for nginx (PEM, the full chain)" "$public 的证书，给 nginx 用（PEM，完整链）")"
                ask_file key "$(T "Its key file (PEM)" "私钥文件（PEM）")"
@@ -250,7 +276,7 @@ wizard_platform() {
     u=$(port_user "$lp"); [ -n "$u" ] && [ "$u" != ycode-platform ] && [ "$u" != docker-proxy ] && warn "$(T "TCP $lp is in use by $u now: stop it, or choose another port" "TCP $lp 正被 $u 占用：先停掉它，或换一个端口")"
     step "$(T "The platform" "平台信息")"
     ask name "$(T "Its name (shown in YCode)" "平台名称（YCode 里显示）")" "${name:-ycode platform}"
-    if [ -f "$DATA/keys.json" ] || (has_docker && docker volume inspect ycode-platform >/dev/null 2>&1); then
+    if { [ $method = linux ] && [ -f "$DATA/keys.json" ]; } || { [ $method = docker ] && has_docker && docker volume inspect ycode-platform >/dev/null 2>&1; }; then   # (the data of the way chosen)
         dim "$(T "This machine has a platform's data already: its keys and accounts are kept; no new administrator." "这台机器已经有平台数据：密钥和账号都保留，不再创建管理员。")"
     else
         while :; do ask admin "$(T "The first administrator's email (its password is shown once at the end)" "第一个管理员的邮箱（密码在最后显示一次）")" ""; case "$admin" in *@*.*) break ;; esac; warn "$(T "an email address" "请输入邮箱地址")"; done
@@ -269,7 +295,7 @@ wizard_platform() {
     case $how in
         1) c="Let's Encrypt" ;;
         2) c=$(proxy_name)
-           out "  $(T "listens on:" "本机监听：") $bind:$lport $(T "(plain HTTP), the proxy's address believed:" "（明文 HTTP），信任代理地址：") $trust" ;;
+           out "  $(T "listens on:" "本机监听：") $bind:$lport $(T "(plain HTTP: the proxy's upstream), the proxies believed:" "（明文 HTTP：代理的上游），信任的代理：") ${trust:-$(T "none" "无")}" ;;
         3) c="$cert" ;; 4) c="$(T "self-signed" "自签名")" ;;
     esac
     out "  $(T "certificate:" "证书：") $c"
@@ -361,13 +387,11 @@ if [ $interactive = 1 ]; then
 fi
 
 unit=ycode-platform; [ $mode = relay ] && unit=ycode-relay
-if [ $proxy = 1 ]; then   # (the defaults behind a proxy: on this machine, its X-Forwarded-For believed)
+if [ $proxy = 1 ]; then   # (the defaults behind a proxy: on this machine at Docker's bridge, else loopback; it believed)
     [ -n "$lport" ] || lport=8080
-    [ -n "$bind" ] || bind=127.0.0.1
-    if [ -z "$trust" ] && [ "$bind" = 127.0.0.1 ]; then
-        trust=127.0.0.1,::1
-        if [ $method = docker ]; then trust="$trust,172.16.0.0/12"; fi
-    fi
+    if [ "$bind" = docker0 ]; then bind=$(docker0_ip); [ -n "$bind" ] || die "--bind docker0: there is no docker0 here"; fi
+    [ -n "$bind" ] || { bind=$(docker0_ip); [ -n "$bind" ] || bind=127.0.0.1; }
+    [ -n "$trust" ] || [ "$bind" = 0.0.0.0 ] || trust=$(local_trust "$bind")
 fi
 if [ $uninstall = 0 ] && [ $update = 0 ]; then   # (what is missing said before anything is downloaded)
     if [ $mode = platform ]; then [ -n "${domain:-$public}" ] || die "give --domain NAME (a certificate of its own) or --public HOST (or run it with no options on a terminal: it asks)"
@@ -379,6 +403,10 @@ for t in curl sha256sum; do command -v $t >/dev/null || die "needs $t"; done
 
 # ---- uninstalling ----
 if [ $uninstall = 1 ]; then
+    if ufw_active; then   # (the rule the installer added for a proxy in a container, if any)
+        l=$(cat "$ETC/$unit.env" "$ETC/$unit-docker.sh" 2>/dev/null | sed -n 's/.*--listen \([0-9.]*\):\([0-9]*\).*/\1 \2/p' | head -1)
+        [ -n "$l" ] && ufw delete allow from 172.16.0.0/12 to "${l% *}" port "${l#* }" proto tcp >/dev/null 2>&1 || true
+    fi
     if docker_installed "$unit"; then
         docker rm -f "$unit" >/dev/null 2>&1 || true
         rm -f "$ETC/$unit-docker.sh" "$ETC/$unit.docker.env"
@@ -422,7 +450,10 @@ docker_logs_wait() {   # docker_logs_wait UNIT PATTERN SECONDS: true once its lo
 }
 
 if [ $update = 1 ]; then :; elif [ $method = docker ]; then
-    [ "$need_docker" = 1 ] && docker_get
+    if [ "$need_docker" = 1 ]; then
+        docker_get
+        if [ $proxy = 1 ] && [ "$bind" = 172.17.0.1 ]; then b=$(docker0_ip); [ -n "$b" ] && bind=$b; fi   # (its bridge as made)
+    fi
     has_docker || die "Docker is not installed or not running (the wizard installs it: run with no options)"
     mkdir -p "$ETC"; chmod 755 "$ETC"
     umask 077
@@ -446,8 +477,10 @@ if [ $update = 1 ]; then :; elif [ $method = docker ]; then
     : > "$ETC/$unit.docker.env"
     [ -n "$admin" ] && printf 'YCP_ADMIN=%s\n' "$admin" >> "$ETC/$unit.docker.env"
     [ -n "$domain" ] && printf 'YCP_DOMAIN=%s\n' "$domain" >> "$ETC/$unit.docker.env"
-    dopts="-v ycode-platform:/data -p $udp:3478/udp"
-    if [ $proxy = 1 ]; then tls="--behind-proxy${trust:+ --trust-proxy $trust}"; dopts="$dopts -p $bind:$lport:443"
+    dopts="-v ycode-platform:/data -p $udp:3478/udp"; listen=":443 --udp :3478"
+    if [ $proxy = 1 ]; then   # (the host's network: it listens on $bind itself, as the service does; a published port would
+        # be translated into Docker's default network, which Docker keeps apart from a proxy's own network)
+        tls="--behind-proxy${trust:+ --trust-proxy $trust}"; dopts="-v ycode-platform:/data --network host"; listen="$bind:$lport --udp :$udp"
     else
         dopts="$dopts -p $port:443"
         if [ -n "$domain" ]; then tls=""
@@ -456,7 +489,7 @@ if [ $update = 1 ]; then :; elif [ $method = docker ]; then
             dopts="$dopts -v $ETC/tls:/tls:ro"; tls="--cert /tls/tls.crt --key /tls/tls.key"
         else tls="--dev-tls"; fi
     fi
-    docker_script "$unit" "$(image_of platform)" "$dopts" "serve --data /data --listen :443 --udp :3478 --public $host --port $port --udp-port $udp --name $(q "$name") $tls${extra:+ $extra}"
+    docker_script "$unit" "$(image_of platform)" "$dopts" "serve --data /data --listen $listen --public $host --port $port --udp-port $udp --name $(q "$name") $tls${extra:+ $extra}"
     "$ETC/$unit-docker.sh" || die "the container did not start: docker logs $unit"
     link() { docker exec "$unit" /ycode-platform config --data /data --link 2>/dev/null; }
     dockered=1
@@ -522,14 +555,15 @@ fi
 
 # ---- nginx in front (this machine's): its site, checked, reloaded ----
 write_nginx() {
+    ub=$bind; [ "$ub" = 0.0.0.0 ] && ub=127.0.0.1
     if [ -d /etc/nginx/conf.d ]; then conf=/etc/nginx/conf.d/ycode-platform.conf; link_to=''
     elif [ -d /etc/nginx/sites-available ]; then conf=/etc/nginx/sites-available/ycode-platform; link_to=/etc/nginx/sites-enabled/ycode-platform
     else die "nginx: no conf.d or sites-available folder under /etc/nginx"; fi
     [ -f "$conf" ] && cp -p "$conf" "$conf.bak.$(date +%Y%m%d%H%M%S)"
     cat > "$conf" <<EOF
-# Made by ycode-platform's install.sh: HTTPS here, the platform on 127.0.0.1:$lport behind it. WebSocket upgrades
+# Made by ycode-platform's install.sh: HTTPS here, the platform on $ub:$lport behind it. WebSocket upgrades
 # (/sig signaling, /relay the WS relay, /node relay servers) go through, kept open; the client's address is told
-# (X-Forwarded-For: the platform believes it from 127.0.0.1). UDP $udp goes to the platform directly, not here.
+# (X-Forwarded-For: the platform believes it from $trust). UDP $udp goes to the platform directly, not here.
 map \$http_upgrade \$ycode_connection_upgrade { default upgrade; '' close; }
 server {
     listen $port ssl;
@@ -539,7 +573,7 @@ server {
     ssl_certificate_key $key;
     client_max_body_size 8m;
     location / {
-        proxy_pass http://127.0.0.1:$lport;
+        proxy_pass http://$ub:$lport;
         proxy_http_version 1.1;
         proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection \$ycode_connection_upgrade;
@@ -567,7 +601,7 @@ EOF
 proxy_steps() {   # what any reverse proxy in front must do (nginx written by us: done already)
     [ $nginx = 1 ] && return 0
     addr=https://$public$([ "$port" = 443 ] || printf ':%s' "$port")
-    up=http://$([ "$bind" = 0.0.0.0 ] && printf '%s' "$(T "THIS-MACHINE" "本机地址")" || printf '127.0.0.1'):$lport
+    up=http://$([ "$bind" = 0.0.0.0 ] && printf '%s' "$(T "THIS-MACHINE" "本机地址")" || printf '%s' "$bind"):$lport
     say ""
     say "$(T "Now set up your reverse proxy (whatever it is):" "现在配置你的反向代理（不管是哪一种）：")"
     say "  1. $(T "a site for $addr with its certificate (HTTPS), everything forwarded to $up" "给 $addr 建一个站点，配好证书（HTTPS），所有请求转发到 $up")"
@@ -591,7 +625,11 @@ proxy_check() {   # through the proxy, as YCode and a browser reach it: true whe
     seen=$(curl -fsS --max-time 10 "$addr/api/whoami" 2>/dev/null | sed -n 's/.*"ip": *"\([^"]*\)".*/\1/p')
     case "$seen" in
         '') warn "$(T "/api/whoami does not answer" "/api/whoami 访问不到")"; ok=0 ;;
-        127.*|::1|172.1[6-9].*|172.2[0-9].*|172.3[01].*) warn "$(T "the platform sees the proxy ($seen), not the client: the proxy must set X-Forwarded-For" "平台看到的是代理（$seen）而不是客户端：代理要设置 X-Forwarded-For")"; ok=0 ;;
+        127.*|::1) warn "$(T "the platform sees the proxy ($seen), not the client: the proxy must set X-Forwarded-For" "平台看到的是代理（$seen）而不是客户端：代理要设置 X-Forwarded-For")"; ok=0 ;;
+        172.1[6-9].*|172.2[0-9].*|172.3[01].*|192.168.*|10.*)
+            me=$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true)
+            if [ -n "$me" ] && [ "$seen" = "$me" ]; then good "$(T "the client's address comes through ($seen)" "客户端地址能传过来（$seen）")"
+            else dim "$(T "from this machine the platform sees $seen: a check from here may pass Docker's address translation. Open $addr/api/whoami on another computer: it must show that computer's public IP" "从这台机器检查时平台看到的是 $seen：本机发出的请求可能经过了 Docker 的地址转换。请在另一台电脑上打开 $addr/api/whoami，显示的应是那台电脑的公网 IP")"; fi ;;
         *) good "$(T "the client's address comes through ($seen)" "客户端地址能传过来（$seen）")" ;;
     esac
     [ $ok = 1 ]
@@ -610,7 +648,7 @@ unit_file() {   # unit_file <description> <ExecStart>
     cat > "/etc/systemd/system/$unit.service" <<EOF
 [Unit]
 Description=$1
-After=network-online.target
+After=network-online.target docker.service
 Wants=network-online.target
 
 [Service]
@@ -693,9 +731,10 @@ fi   # (a service)
 
 # ---- up? then what to tell ----
 lp=${lport:-$port}
+hb=${bind:-127.0.0.1}; [ "$hb" = 0.0.0.0 ] && hb=127.0.0.1   # (where it listens, asked from here)
 for i in $(seq 1 30); do
     [ -n "$domain" ] && curl -fsk -o /dev/null --resolve "$domain:$port:127.0.0.1" "https://$domain:$port/healthz" 2>/dev/null && break
-    curl -fsk -o /dev/null "https://127.0.0.1:$lp/healthz" 2>/dev/null && break; curl -fs -o /dev/null "http://127.0.0.1:$lp/healthz" 2>/dev/null && break; sleep 1
+    curl -fsk -o /dev/null "https://$hb:$lp/healthz" 2>/dev/null && break; curl -fs -o /dev/null "http://$hb:$lp/healthz" 2>/dev/null && break; sleep 1
 done
 if [ "${dockered:-0}" = 1 ] && [ -n "$admin" ]; then   # (the container logs the first administrator's password once)
     docker_logs_wait "$unit" "first administrator" 15 || true
@@ -720,6 +759,17 @@ else
     say "  $(T "open TCP $port and UDP $udp; keep a copy of the data (keys.json) somewhere offline" "开放 TCP $port 和 UDP $udp；把数据（keys.json）另存一份到离线的地方")"
 fi
 if [ $proxy = 1 ]; then
+    hb=$bind; [ "$hb" = 0.0.0.0 ] && hb=127.0.0.1
+    if [ "$(curl -fsS --max-time 5 "http://$hb:$lp/healthz" 2>/dev/null)" = ok ]; then good "$(T "the platform serves http://$hb:$lp (the proxy's upstream)" "平台在 http://$hb:$lp 上服务（代理的上游）")"
+    else warn "$(T "http://$hb:$lp/healthz does not answer here: the platform's log says why" "本机访问 http://$hb:$lp/healthz 没有回应：看平台的日志")"; fi
+    case "$bind" in 127.*|0.0.0.0) ;; *)
+        if ufw_active && ! ufw status 2>/dev/null | grep -q "$bind $lp/tcp"; then   # (ufw's deny-incoming also stops containers reaching this machine)
+            rule="ufw allow from 172.16.0.0/12 to $bind port $lp proto tcp comment ycode-platform"
+            if [ $interactive = 1 ] && yesno "$(T "ufw is on: a proxy in a container cannot reach $bind:$lp through it. Allow Docker's networks (172.16.0.0/12) to that port now?" "ufw 已启用：容器里的代理会被它拦住，访问不了 $bind:$lp。现在放行 Docker 网段（172.16.0.0/12）到这个端口？")" y; then
+                $rule >/dev/null && good "$(T "ufw: $rule" "ufw：$rule")"
+            else warn "$(T "ufw is on: a proxy in a container needs: $rule" "ufw 已启用：容器里的代理需要：$rule")"; fi
+        fi ;;
+    esac
     proxy_steps
     if [ $interactive = 1 ]; then
         while :; do
