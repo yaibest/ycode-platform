@@ -146,7 +146,11 @@ the contact). Relayed bytes are billed to the owner of the called host, by
 month from the plan's start; the first 15 s of a call are free (at most 30 s a
 minute, 1800 s a day per account). With the quota used up, the account's
 relays slow to 128 kbit/s and new calls get `quota`. Speed is a token bucket
-(2 s burst); a datagram over it waits at most 250 ms, else it is dropped. An
+(2 s burst); a datagram over it waits at most 250 ms, else it is dropped (500 ms
+measured: the round trip under load doubled, the startup's loss the same). A free
+start ends without a cliff: the rate falls from what the side sent in its last
+free second to the plan's over 10 s, which the sender's congestion control follows
+(cut at once, a full-speed transfer lost half its datagrams for seconds). An
 ended plan falls back to the free one (level 0) and is logged as `expired`.
 
 **User groups and custom plans**: the console keeps user groups (a name, a note,

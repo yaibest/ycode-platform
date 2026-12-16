@@ -131,6 +131,30 @@ func TestRelayLimit(t *testing.T) {
 	}
 }
 
+// the end of a free start: from the rate it went at down to the plan's over rampDown, not at once
+func TestRelayRampDown(t *testing.T) {
+	r := &Relay{}
+	now := time.Now()
+	// 1 MB/s in its last free second, the plan 8 kbit/s (1000 bytes a second)
+	a := &Alloc{kbps: 8, freeUntil: now.Add(-time.Millisecond), freeWinAt: now.Add(-time.Second), freeWin: 1 << 20, freeRate: 1 << 20}
+	if r.limit(a, 100000) != 0 { // 100 kB at once: within the ramp's start (2 s of ~1 MB/s)
+		t.Fatal("cut at once at the end of the free start")
+	}
+	if a.rampFrom < 1<<19 {
+		t.Fatalf("ramp from %v", a.rampFrom)
+	}
+	// past the ramp: the plan's rate (its 2 s burst; 700 bytes short is over delayMax: dropped)
+	b := &Alloc{kbps: 8, freeUntil: now.Add(-rampDown - time.Second), rampFrom: 1 << 20}
+	if r.limit(b, 1500) != 0 || r.limit(b, 1200) != -1 {
+		t.Fatal("not the plan's rate after the ramp")
+	}
+	// no free start: the plan's rate from the first datagram
+	c := &Alloc{kbps: 8}
+	if r.limit(c, 1500) != 0 || r.limit(c, 1200) != -1 {
+		t.Fatal("not the plan's rate without a free start")
+	}
+}
+
 func TestClaim(t *testing.T) {
 	p := newPlat(t, nil)
 	uid, _ := AddAccount(p.dir, "owner", "", "password1", false)

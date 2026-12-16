@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/hmac"
 	"crypto/sha256"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -98,6 +99,10 @@ type Alloc struct {
 	kbps      int
 	planKbps  int
 	freeUntil time.Time
+	freeWinAt time.Time // the free start's rate, by the second: where the ramp down to the plan's rate starts
+	freeWin   int
+	freeRate  float64 // bytes a second in its last full second (0 none)
+	rampFrom  float64 // the ramp's first rate (bytes a second; 0 not begun)
 	billed    int64
 	tokens    float64
 	tokAt     time.Time
@@ -110,6 +115,7 @@ type Alloc struct {
 const (
 	burstSeconds = 2                      // a rate-limited side may burst this long
 	delayMax     = 250 * time.Millisecond // a datagram over the rate waits at most this, else it is dropped
+	rampDown     = 10 * time.Second       // after a free start: from its rate down to the plan's, geometrically, in this long
 	delayedMax   = 64 << 10               // bytes waiting in a side's bucket
 )
 
@@ -449,12 +455,42 @@ func (r *Relay) unslowAccount(acct string) {
 
 // limit: whether a datagram of n bytes goes now (0), after a wait, or not at all (-1): the side's token bucket
 // (locked)
+// A free start does not end in a cliff: a transfer at full speed cut to the plan's rate at once loses half its
+// datagrams for seconds (measured: 50-60 % sent again in 5 s at 128 kbit/s); the rate falls from what this side sent in
+// its last free second to the plan's over rampDown, which the sender's congestion control follows.
 func (r *Relay) limit(a *Alloc, n int) time.Duration {
-	if a.kbps <= 0 || time.Now().Before(a.freeUntil) {
+	if a.kbps <= 0 {
+		return 0
+	}
+	now := time.Now()
+	if now.Before(a.freeUntil) {
+		if d := now.Sub(a.freeWinAt); d >= time.Second {
+			a.freeRate = 0
+			if d < 2*time.Second {
+				a.freeRate = float64(a.freeWin) / d.Seconds()
+			}
+			a.freeWinAt, a.freeWin = now, 0
+		}
+		a.freeWin += n
 		return 0
 	}
 	bps := float64(a.kbps) * 1000 / 8
-	now := time.Now()
+	if !a.freeUntil.IsZero() {
+		if a.rampFrom == 0 {
+			a.rampFrom = bps
+			if d := a.freeUntil.Sub(a.freeWinAt); a.freeWin > 0 && d >= 200*time.Millisecond && now.Sub(a.freeWinAt) < 2*time.Second {
+				if cur := float64(a.freeWin) / d.Seconds(); cur > a.freeRate {
+					a.freeRate = cur // (the second it was in when the free start ended)
+				}
+			}
+			if a.freeRate > a.rampFrom {
+				a.rampFrom = a.freeRate
+			}
+		}
+		if t := now.Sub(a.freeUntil); t < rampDown && a.rampFrom > bps {
+			bps = a.rampFrom * math.Pow(bps/a.rampFrom, t.Seconds()/rampDown.Seconds())
+		}
+	}
 	if a.tokAt.IsZero() {
 		a.tokens, a.tokAt = bps*burstSeconds, now
 	}
