@@ -25,6 +25,8 @@ import (
 //	model         the model certificate "ycode" and its seed: the model
 //	              credential NPFV2... every host enrols with
 //	server        the signaling server's Noise static key (dh_pub in the list)
+//	probe_master  the NAT probe's day keys derive from it (nat-traversal.md 6.4)
+//	ticket_secret the probe tickets' and address proofs' MAC key
 type Keys struct {
 	Name          string   `json:"name"`
 	Root          string   `json:"root"`
@@ -37,6 +39,8 @@ type Keys struct {
 	VendorID      uint32   `json:"vendor_id"`
 	Models        []Model  `json:"models"`
 	Server        string   `json:"server"`
+	ProbeMaster   string   `json:"probe_master"`
+	TicketSecret  string   `json:"ticket_secret"`
 	ServerID      int      `json:"server_id"`
 	URL           string   `json:"url"`       // the signaling URL in the server list (wss://host:port/sig)
 	RelayWS       string   `json:"relay_ws"`  // the WS relay's URL given in allocations
@@ -78,7 +82,7 @@ const certYears = 30
 // "ycode", server key.
 func GenerateKeys(name, url, relayWS string, relayUDP []string) (*Keys, error) {
 	k := &Keys{Name: name, Root: seedStr(), Issuer: seedStr(), VendorIssuer: seedStr(), Vendor: seedStr(),
-		Server: seedStr(), ServerID: 1, URL: url, RelayWS: relayWS, RelayUDP: relayUDP, VendorID: 1}
+		Server: seedStr(), ProbeMaster: seedStr(), TicketSecret: seedStr(), ServerID: 1, URL: url, RelayWS: relayWS, RelayUDP: relayUDP, VendorID: 1}
 	if err := k.init(); err != nil {
 		return nil, err
 	}
@@ -142,7 +146,22 @@ func LoadKeys(dir string) (*Keys, error) {
 	if err := json.Unmarshal(b, k); err != nil {
 		return nil, fmt.Errorf("keys.json: %v", err)
 	}
-	return k, k.init()
+	if err := k.init(); err != nil {
+		return nil, err
+	}
+	// the NAT probe's secrets (added 2026-12-16): a keys.json from before gets them now
+	if k.ProbeMaster == "" || k.TicketSecret == "" {
+		if k.ProbeMaster == "" {
+			k.ProbeMaster = seedStr()
+		}
+		if k.TicketSecret == "" {
+			k.TicketSecret = seedStr()
+		}
+		if err := k.Save(dir); err != nil {
+			return nil, err
+		}
+	}
+	return k, nil
 }
 
 func (k *Keys) Save(dir string) error {
@@ -170,6 +189,7 @@ func writeFileAtomic(path string, b []byte, mode os.FileMode) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
+	sameOwner(tmp, path)
 	return os.Rename(tmp, path)
 }
 

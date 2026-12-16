@@ -6,6 +6,11 @@
  * host logs in again, and the device calls again (pinned key now: IK).
  * Then a share code: the host makes one, the device resolves its locator
  * and pairs with it (a second device).
+ * The NAT probe: the packets the platform's Go tests made (vectors_probe.h)
+ * are checked with libnpf's own code first; with the UDP relay each node's
+ * profile must come out udp=1, and a session moved to the WS relay must come
+ * back to the UDP relay (UDP back: NPF_TEST_WS_FILE; the relay reachable
+ * again: NPF_TEST_UDP_AGAIN_MS).
  *
  * Environment (e2e/run.sh sets it from `ycode-platform config`):
  *   E2E_ROOT        the root public key, base64url
@@ -15,6 +20,7 @@
  *   E2E_RESTART     a shell command restarting the platform ("" skips that part)
  *   E2E_SHARE       1: also the share code part
  *   E2E_LOG         1: libnpf's log lines (info) to stderr
+ *   E2E_PROBE       1: the platform probes NAT (it has a UDP relay): udp=1 expected
  */
 #define _POSIX_C_SOURCE 200809L
 #include <pthread.h>
@@ -28,13 +34,13 @@
 #include <unistd.h>
 
 #include "npf.h"
+#include "npf/bind.h"           /* libnpf's internals: the probe packets (vectors below) */
+#include "vectors_probe.h"      /* the platform's (internal/npf/testdata, made by its Go tests) */
 
-/* libnpf's internal (npf/sys.h, linked from libnpf_common.a): the sockets'
- * hook. A test on 127.0.0.1 on a machine whose default route is a VPN:
- * libnpf would bind its sockets to the physical interface (connect_mode
- * p2p), which cannot reach the loopback address */
-typedef int (*npf_udp_hook_fn)(int fd, int family, void *arg);
-void npf_udp_hook_set(npf_udp_hook_fn fn, void *arg);
+/* libnpf's internal (npf/sys.h, by npf/bind.h; linked from libnpf_common.a):
+ * the sockets' hook. A test on 127.0.0.1 on a machine whose default route is
+ * a VPN: libnpf would bind its sockets to the physical interface
+ * (connect_mode p2p), which cannot reach the loopback address */
 static int no_bypass(int fd, int family, void *arg) { (void)fd, (void)family, (void)arg; return 0; }
 
 #ifdef E2E_MODULE
@@ -129,6 +135,7 @@ typedef struct inst {
     size_t      rxlen;
     size_t      rxtotal;            /* every channel byte received */
     int         requests;
+    char        nat[200];           /* its last "nat: ..." log line */
 } inst;
 
 static int list_taken;                      /* a host log line said a new server list was taken */
@@ -136,6 +143,12 @@ static int list_taken;                      /* a host log line said a new server
 static void on_log(void *user, int level, const char *line)
 {
     inst *i = user;
+    const char *nat = strstr(line, "nat: udp=");
+    if (nat) {
+        pthread_mutex_lock(&mu);
+        snprintf(i->nat, sizeof i->nat, "%s", nat);
+        pthread_mutex_unlock(&mu);
+    }
     if (strstr(line, "server list: serial") && !strcmp(i->name, "host")) {
         pthread_mutex_lock(&mu);
         list_taken++;
@@ -365,8 +378,12 @@ static int call_and_talk(inst *dev, inst *host, const char *password, const char
     ch = answer_ch;
     snprintf(msg, sizeof msg, "hello from the device (%s)", tag);
     snprintf(want, sizeof want, "re: %s", msg);
+    pthread_mutex_lock(&mu);
     dev->rxlen = 0;
     dev->rx[0] = 0;
+    host->rxlen = 0;                        /* (its 4 KB filled up by the bursts of the calls before) */
+    host->rx[0] = 0;
+    pthread_mutex_unlock(&mu);
     rc = npf_channel_send(dev->n, ch, msg, strlen(msg));
     check(rc == NPF_OK, "%s: the device sends on the main channel", tag);
     WAIT_UNTIL(rx_has(host, msg), 15000);
@@ -477,6 +494,137 @@ static int locked_int(int *p)
     return v;
 }
 
+/* ---- the NAT probe ---- */
+
+static size_t unhex(const char *s, uint8_t *out, size_t cap)
+{
+    size_t n = 0;
+    unsigned v;
+    while (s[0] && s[1] && n < cap && sscanf(s, "%2x", &v) == 1) {
+        out[n++] = (uint8_t)v;
+        s += 2;
+    }
+    return n;
+}
+
+/* the platform's packets against libnpf's code: the requests libnpf seals
+ * are byte for byte the Go ones, the Go answers open and parse here */
+static void probe_vectors(void)
+{
+    uint8_t key[32], ticket[NPF_TICKET_SIZE], txid[12], txid2[12], proof[NPF_ADDR_PROOF_SIZE], ip[4];
+    uint8_t want[NPF_PKT_MAX], got[NPF_PKT_MAX], plain[NPF_PKT_MAX], body[64];
+    size_t wl;
+    npf_siv_keys k;
+    npf_pkt pkt;
+    npf_bind_resp resp;
+    const struct sockaddr_in *m = (const struct sockaddr_in *)&resp.mapped;
+    unhex(V_PROBE_KEY, key, sizeof key);
+    unhex(V_TICKET, ticket, sizeof ticket);
+    unhex(V_PROBE_TXID, txid, sizeof txid);
+    unhex(V_PROBE_TXID2, txid2, sizeof txid2);
+    unhex(V_PROOF, proof, sizeof proof);
+    unhex(V_PROOF_IP, ip, sizeof ip);
+    npf_siv_derive(&k, key, NPF_SIV_LABEL_PROBE);
+
+    wl = unhex(V_BIND_REQ, want, sizeof want);
+    check(npf_pkt_seal(&k, NPF_DIR_REQ, NPF_PKT_BIND_REQ, txid, V_PROBE_TS, ticket, sizeof ticket, wl, got) == (int)wl
+          && !memcmp(got, want, wl), "probe vectors: libnpf's BIND_REQ is the platform's (%zu bytes)", wl);
+    memcpy(body, ticket, sizeof ticket);
+    body[28] = 4;
+    body[29] = (uint8_t)V_PROBE_PORT2;
+    body[30] = (uint8_t)(V_PROBE_PORT2 >> 8);
+    memcpy(body + 31, ip, 4);
+    memcpy(body + 35, txid2, 12);
+    wl = unhex(V_BOUNCE_REQ, want, sizeof want);
+    check(npf_pkt_seal(&k, NPF_DIR_REQ, NPF_PKT_BOUNCE_REQ, txid, V_PROBE_TS, body, 47, wl, got) == (int)wl
+          && !memcmp(got, want, wl), "probe vectors: libnpf's BOUNCE_REQ is the platform's (%zu bytes)", wl);
+
+    wl = unhex(V_BIND_RESP, want, sizeof want);
+    check(npf_pkt_open(&k, NPF_DIR_RESP, want, wl, plain, &pkt) == 0 && npf_bind_resp_parse(&pkt, &resp) == 0
+          && pkt.type == NPF_PKT_BIND_RESP && !memcmp(pkt.txid, txid, 12) && pkt.ts_ms == V_PROBE_TS
+          && resp.mapped.ss_family == AF_INET && !memcmp(&m->sin_addr, ip, 4) && ntohs(m->sin_port) == V_PROBE_PORT
+          && resp.srv_time_ms == V_PROBE_SRV_MS && resp.has_proof && !memcmp(resp.proof, proof, sizeof proof),
+          "probe vectors: the platform's BIND_RESP opens and parses in libnpf (mapped, srv_time_ms, proof)");
+    check(npf_pkt_open(&k, NPF_DIR_REQ, want, wl, plain, &pkt) < 0, "probe vectors: a BIND_RESP does not open as a request");
+    want[wl / 2] ^= 1;
+    check(npf_pkt_open(&k, NPF_DIR_RESP, want, wl, plain, &pkt) < 0, "probe vectors: a changed BIND_RESP does not open");
+
+    wl = unhex(V_BOUNCE_ACK, want, sizeof want);
+    check(wl == 47 && npf_pkt_open(&k, NPF_DIR_RESP, want, wl, plain, &pkt) == 0 && npf_bind_resp_parse(&pkt, &resp) == 0
+          && !resp.has_proof && !memcmp(pkt.txid, txid, 12) && ntohs(m->sin_port) == V_PROBE_PORT,
+          "probe vectors: the bounce's acknowledgement (47 bytes, no proof)");
+    wl = unhex(V_BOUNCE_TO, want, sizeof want);
+    check(npf_pkt_open(&k, NPF_DIR_RESP, want, wl, plain, &pkt) == 0 && npf_bind_resp_parse(&pkt, &resp) == 0
+          && !resp.has_proof && !memcmp(pkt.txid, txid2, 12) && ntohs(m->sin_port) == V_PROBE_PORT2,
+          "probe vectors: the bounce to the target (its txid, its address)");
+}
+
+/* its last "nat: ..." line into out; 1 when there is one */
+static int nat_of(inst *i, char *out, size_t cap)
+{
+    pthread_mutex_lock(&mu);
+    snprintf(out, cap, "%s", i->nat);
+    pthread_mutex_unlock(&mu);
+    return out[0] != 0;
+}
+
+static int path_of(inst *i)
+{
+    npf_session_info si;
+    uint32_t s = get_u32(&i->session);
+    return s && npf_session_get(i->n, s, &si) == NPF_OK ? si.path : 0;
+}
+
+static const char *path_name(int p)
+{
+    return p == NPF_PATH_UDP_RELAY ? "udp relay" : p == NPF_PATH_WS_RELAY ? "ws relay" : p == NPF_PATH_DIRECT ? "direct" : "none";
+}
+
+/* one message on a service's main channel and the host's answer; 1 ok */
+static int echo(inst *dev, inst *host, const char *tag)
+{
+    uint32_t svc, ch = 0;
+    int rc = -1, ok;
+    char msg[128], want[160];
+    svc_reset();
+    if (npf_service_open(dev->n, get_u32(&dev->session), "ycode", "ycode/1", "{}", svc_cb, NULL, &svc) != NPF_OK)
+        return 0;
+    WAIT_UNTIL(svc_done(&ch, &rc), 15000);
+    if (!svc_done(&ch, &rc) || rc != NPF_OK)
+        return 0;
+    snprintf(msg, sizeof msg, "echo (%s)", tag);
+    snprintf(want, sizeof want, "re: %s", msg);
+    pthread_mutex_lock(&mu);
+    dev->rxlen = 0;
+    dev->rx[0] = 0;
+    pthread_mutex_unlock(&mu);
+    npf_channel_send(dev->n, ch, msg, strlen(msg));
+    WAIT_UNTIL(rx_has(dev, want), 15000);
+    ok = rx_has(dev, want);
+    (void)host;
+    return ok;
+}
+
+/* a session the device keeps (not removed): its peer, or 0 */
+static uint32_t call_keep(inst *dev, inst *host, const char *password, const char *tag)
+{
+    npf_peer_opt po;
+    uint32_t peer = 0;
+    char err[256];
+    int before = get_int(&dev->sessions_up), rc;
+    npf_peer_opt_init(&po);
+    po.target = NPF_TARGET_NUMBER;
+    po.number = host->number;
+    po.password = password;
+    po.connect = NPF_CONNECT_ONCE;
+    po.flags = NPF_CONFIGURED;
+    rc = npf_peer_create(dev->n, &po, &peer, err, sizeof err);
+    check(rc == NPF_OK, "%s: %s calls %llu (%s)", tag, dev->name, (unsigned long long)host->number, rc == NPF_OK ? "ok" : err);
+    WAIT_UNTIL(get_int(&dev->sessions_up) > before && get_u32(&dev->session), 40000);
+    check(get_u32(&dev->session) != 0, "%s: the session is up", tag);
+    return get_u32(&dev->session) ? peer : 0;
+}
+
 int main(void)
 {
     const char *dir = env("E2E_DIR", NULL), *cred = env("E2E_MODEL_CRED", NULL), *restart = env("E2E_RESTART", "");
@@ -497,6 +645,7 @@ int main(void)
     snprintf(ddir, sizeof ddir, "%s/dev", dir);
     snprintf(d2dir, sizeof d2dir, "%s/dev2", dir);
     printf("libnpf %s\n", npf_version());
+    probe_vectors();
     npf_udp_hook_set(no_bypass, NULL);
 #ifdef E2E_MODULE
     if (env("E2E_BY_LOGIN", NULL))
@@ -519,6 +668,19 @@ int main(void)
     host.number = number_of(host.n);
     check(host.number != 0 && is_online(host.n), "host: enrolled and online, number %llu", (unsigned long long)host.number);
     check(get_int(&host.enrolled), "host: the event enrolled came");
+    {   /* the NAT probe at login (the welcome's ticket, probe_keys, probe: E1 on the UDP relay's port, E2) */
+        npf_node_info ni;
+        char nat[200];
+        int probe = env("E2E_PROBE", NULL) != NULL;
+        WAIT_UNTIL(nat_of(&host, nat, sizeof nat), 15000);
+        npf_node_get(host.n, &ni);
+        if (probe)
+            /* one probe server (E1, E2: no E3) leaves the mapping UNKNOWN when M1 = M2, as here */
+            check(!strncmp(nat, "nat: udp=1 ", 11) && !strstr(nat, "alloc=UNKNOWN") && !strstr(nat, "filter=UNKNOWN")
+                  && ni.public_addr[0], "host: NAT profile measured (%s; public %s)", nat, ni.public_addr);
+        else
+            check(!ni.public_addr[0], "host: no NAT probe without a UDP relay (%s)", nat);
+    }
     if (!host.number)
         goto out;
     rc = npf_pairing_password_set(host.n, "pairing-e2e-123", err, sizeof err);
@@ -661,6 +823,79 @@ int main(void)
             npf_stop(dev4.n);
             npf_destroy(dev4.n);
         }
+        unsetenv("NPF_TEST_BLOCK_RELAY");
+    }
+
+    /* ---- a session on the WS relay comes back to the UDP relay ----
+     * UDP gone and back (NPF_TEST_WS_FILE: the node's no_udp while the file
+     * is there): the session moves to the WS relay and back (udp_back); it
+     * needs a NAT profile with udp=1 (path_mgr.c PM_IN_UDP), the probe's */
+    if (env("E2E_SWITCH", NULL) && env("E2E_PROBE", NULL)) {
+        static inst dev5 = {.name = "device5"};
+        char d5dir[512], wsf[600];
+        FILE *f;
+        char nat[200];
+        int p;
+        snprintf(d5dir, sizeof d5dir, "%s/dev5", dir);
+        snprintf(wsf, sizeof wsf, "%s/dev5.no-udp", dir);
+        setenv("NPF_TEST_WS_FILE", wsf, 1);
+        make(&dev5, d5dir, NPF_ROLE_CLIENT, NULL, NULL);
+        if (dev5.n) {
+            npf_start(dev5.n);
+            WAIT_UNTIL(is_online(dev5.n) && nat_of(&dev5, nat, sizeof nat), 20000);
+            check(!strncmp(nat, "nat: udp=1 ", 11), "UDP back: the device's profile (%s)", nat);
+            if (call_keep(&dev5, &host, "pairing-e2e-123", "UDP back")) {
+                WAIT_UNTIL(path_of(&dev5) == NPF_PATH_UDP_RELAY, 10000);
+                p = path_of(&dev5);
+                check(p == NPF_PATH_UDP_RELAY, "UDP back: on the UDP relay first (%s)", path_name(p));
+                if ((f = fopen(wsf, "w")) != NULL)
+                    fclose(f);
+                WAIT_UNTIL(path_of(&dev5) == NPF_PATH_WS_RELAY, 20000);
+                p = path_of(&dev5);
+                check(p == NPF_PATH_WS_RELAY, "UDP back: UDP gone, the session on the WS relay (%s)", path_name(p));
+                check(echo(&dev5, &host, "on the WS relay"), "UDP back: bytes both ways on the WS relay");
+                remove(wsf);
+                WAIT_UNTIL(path_of(&dev5) == NPF_PATH_UDP_RELAY, 20000);
+                p = path_of(&dev5);
+                check(p == NPF_PATH_UDP_RELAY, "UDP back: UDP again, the same session back on the UDP relay (%s)", path_name(p));
+                check(echo(&dev5, &host, "back on the UDP relay"), "UDP back: bytes both ways back on the UDP relay");
+            }
+            npf_stop(dev5.n);
+            npf_destroy(dev5.n);
+        }
+        unsetenv("NPF_TEST_WS_FILE");
+    }
+
+    /* the UDP relay unreachable, then reachable again (NPF_TEST_BLOCK_RELAY
+     * changed in place: libnpf keeps the pointer getenv gave): on the WS
+     * relay while UDP works, the UDP relay is tried again after udp_again
+     * (NPF_TEST_UDP_AGAIN_MS, 300 s by default) */
+    if (env("E2E_SWITCH", NULL) && env("E2E_PROBE", NULL)) {
+        static inst dev6 = {.name = "device6"};
+        char d6dir[512], *blk;
+        int p;
+        snprintf(d6dir, sizeof d6dir, "%s/dev6", dir);
+        setenv("NPF_TEST_BLOCK_RELAY", env("E2E_SWITCH", ""), 1);
+        setenv("NPF_TEST_UDP_AGAIN_MS", "4000", 1);
+        make(&dev6, d6dir, NPF_ROLE_CLIENT, NULL, NULL);
+        if (dev6.n) {
+            npf_start(dev6.n);
+            WAIT_UNTIL(is_online(dev6.n), 20000);
+            if (call_keep(&dev6, &host, "pairing-e2e-123", "UDP again")) {
+                WAIT_UNTIL(path_of(&dev6) == NPF_PATH_WS_RELAY, 20000);
+                p = path_of(&dev6);
+                check(p == NPF_PATH_WS_RELAY, "UDP again: the UDP relay blocked, on the WS relay (%s)", path_name(p));
+                if ((blk = getenv("NPF_TEST_BLOCK_RELAY")) != NULL)
+                    blk[0] = '#';                   /* no longer the relay's address */
+                WAIT_UNTIL(path_of(&dev6) == NPF_PATH_UDP_RELAY, 30000);
+                p = path_of(&dev6);
+                check(p == NPF_PATH_UDP_RELAY, "UDP again: the UDP relay reachable, the session back on it after udp_again (%s)", path_name(p));
+                check(echo(&dev6, &host, "UDP again"), "UDP again: bytes both ways");
+            }
+            npf_stop(dev6.n);
+            npf_destroy(dev6.n);
+        }
+        unsetenv("NPF_TEST_UDP_AGAIN_MS");
         unsetenv("NPF_TEST_BLOCK_RELAY");
     }
 

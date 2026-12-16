@@ -25,6 +25,8 @@ import (
 
 	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/acme/autocert"
+
+	"ycode-platform/internal/npf"
 )
 
 // Config is what serve takes from its command line.
@@ -32,6 +34,7 @@ type Config struct {
 	Data      string // the data directory (keys.json, state.json, calls.jsonl)
 	Listen    string // the TCP address of the WSS listener (signaling and the WS relay)
 	UDPListen []string
+	ProbeUDP  string // E2 of the NAT probe (natprobe.go): the UDP address of a socket of its own ("" none)
 	CertFile  string
 	KeyFile   string
 	DevTLS    bool   // a self-signed certificate made at start (libnpf does not verify TLS: security.md 7.1)
@@ -44,6 +47,9 @@ type Config struct {
 	// TrustProxy: the reverse proxies in front (a WAF, nginx), comma-separated IPs or CIDRs ("" none): a request from
 	// one of them is from the address its X-Forwarded-For names (the rightmost not a proxy itself), else X-Real-IP
 	TrustProxy string
+	// BehindProxy: this machine's own addresses are proxies too (a proxy here may come from any of them: Docker's
+	// bridge, the public IP when it connects to a bridge address)
+	BehindProxy bool
 	// policy
 	ShareNeedsOwner bool   // share codes only for a node with an owner account (ycode: yes)
 	RelayNeedsOwner bool   // relays only when the callee has an owner account (off: everyone, one free tier)
@@ -68,17 +74,18 @@ type Server struct {
 	relayDay   string // the day (UTC, 2006-01-02) relayedDay counts (mu)
 	relayedDay int64  // bytes relayed that day by calls that ended (mu)
 
-	relay  *Relay
-	probes probeStore // nodes.go: what each host measured
-	prefs  prefState  // nodes.go: accounts whose relay choice the last call passed over
-	lim    *limits
-	web    *web
-	quota  *quotas
-	pow    *powState
-	links  *links // adding a computer by the browser (links.go)
-	http   *http.Server
-	ln     net.Listener
-	done   chan struct{}
+	relay     *Relay
+	probePort int        // E2's port (0: none)
+	probes    probeStore // nodes.go: what each host measured
+	prefs     prefState  // nodes.go: accounts whose relay choice the last call passed over
+	lim       *limits
+	web       *web
+	quota     *quotas
+	pow       *powState
+	links     *links // adding a computer by the browser (links.go)
+	http      *http.Server
+	ln        net.Listener
+	done      chan struct{}
 }
 
 func New(cfg Config) (*Server, error) {
@@ -88,6 +95,9 @@ func New(cfg Config) (*Server, error) {
 	tp, err := parseTrustProxy(cfg.TrustProxy)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.BehindProxy {
+		tp = append(tp, ownAddrs()...)
 	}
 	trustProxy = tp
 	k, err := LoadKeys(cfg.Data)
@@ -109,6 +119,11 @@ func New(cfg Config) (*Server, error) {
 	}
 	st.Do(migrateNodes) // (tiers to plans, free-typed regions into the library: once)
 	s.relay = newRelay(s)
+	if m, err1 := npf.UnB64N(k.ProbeMaster, 32); err1 == nil {
+		if t, err2 := npf.UnB64N(k.TicketSecret, 32); err2 == nil {
+			s.relay.nat = newNatProbe(m, t)
+		}
+	}
 	return s, nil
 }
 
@@ -132,6 +147,13 @@ func (s *Server) Start() error {
 		if err := s.relay.listenUDP(a); err != nil {
 			return err
 		}
+	}
+	if s.cfg.ProbeUDP != "" && s.relay.nat != nil && s.relay.hasUDP() {
+		a, err := s.relay.listenProbe(s.cfg.ProbeUDP)
+		if err != nil {
+			return err
+		}
+		s.probePort = a.Port
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc(pathOf(s.keys.URL, "/sig"), s.serveSig)
@@ -172,8 +194,8 @@ func (s *Server) Start() error {
 	s.ln = ln
 	go s.http.Serve(ln)
 	go s.sweep()
-	s.logf("platform %q: signaling %s, relay ws %s, relay udp %v, server key %s", s.keys.Name, s.keys.URL,
-		s.keys.RelayWS, s.cfg.UDPListen, b64key(s.keys.ServerPub()))
+	s.logf("platform %q: signaling %s, relay ws %s, relay udp %v, NAT probe %v, server key %s", s.keys.Name, s.keys.URL,
+		s.keys.RelayWS, s.cfg.UDPListen, s.probeEndpoints(), b64key(s.keys.ServerPub()))
 	return nil
 }
 
@@ -245,6 +267,25 @@ func parseTrustProxy(list string) ([]*net.IPNet, error) {
 	return out, nil
 }
 
+// ownAddrs: this machine's interface addresses, each a /32 or /128
+func ownAddrs() []*net.IPNet {
+	as, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	var out []*net.IPNet
+	for _, a := range as {
+		if n, ok := a.(*net.IPNet); ok {
+			bits := 128
+			if n.IP.To4() != nil {
+				bits = 32
+			}
+			out = append(out, &net.IPNet{IP: n.IP, Mask: net.CIDRMask(bits, bits)})
+		}
+	}
+	return out
+}
+
 func trusted(ip net.IP) bool {
 	for _, n := range trustProxy {
 		if n.Contains(ip) {
@@ -303,6 +344,10 @@ func (s *Server) sweep() {
 			return
 		}
 		s.relay.sweep()
+		if s.relay.nat != nil {
+			s.relay.nat.sweep()
+		}
+		s.keysPush(time.Now())
 		s.callsSweep()
 		s.lim.sweep()
 		if n++; n%12 == 0 { // once a minute

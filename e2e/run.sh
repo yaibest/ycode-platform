@@ -6,30 +6,43 @@
 #   E2E_RELAY=ws e2e/run.sh         the WS relay only (no UDP relay configured)
 #   E2E_LOG=1 e2e/run.sh            libnpf's log lines on stderr too
 #
-# LIBNPF_SRC: libnpf's source tree (0.9.28), default ycode's vendored copy.
+# LIBNPF_SRC: libnpf's source tree (0.9.28), default ycode's vendored copy (with ycode's patches: what the clients
+# run). It has no Monocypher of its own: built inside e2e/libnpf (MONOCYPHER_SRC, default ycode's) as ycode embeds it.
+# A tree with its own (upstream's sources/libnpf) is built by itself.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(dirname "$here")
 build=$here/build
-LIBNPF_SRC=${LIBNPF_SRC:-/Volumes/WorkSpace/Projects/Idea/ycode/sources/libnpf}
+LIBNPF_SRC=${LIBNPF_SRC:-/Volumes/WorkSpace/Projects/Idea/ycode/third_party/libnpf}
+MONOCYPHER_SRC=${MONOCYPHER_SRC:-$(dirname "$LIBNPF_SRC")/monocypher}
 mkdir -p "$build"
 
 echo "== libnpf ($LIBNPF_SRC)"
-cmake -S "$LIBNPF_SRC" -B "$build/libnpf" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DNPF_PORTMAP=OFF > "$build/cmake.log" 2>&1 \
-    || { tail -20 "$build/cmake.log"; exit 1; }
-cmake --build "$build/libnpf" -j8 --target npf_common > "$build/build.log" 2>&1 || { tail -20 "$build/build.log"; exit 1; }
+L="$build/libnpf"
+if [ -d "$LIBNPF_SRC/third_party/monocypher" ]; then
+    cmake -S "$LIBNPF_SRC" -B "$L" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DNPF_PORTMAP=OFF > "$build/cmake.log" 2>&1 \
+        || { tail -20 "$build/cmake.log"; exit 1; }
+else
+    L="$build/libnpf-embedded"
+    cmake -S "$here/libnpf" -B "$L" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLIBNPF_SRC="$LIBNPF_SRC" \
+        -DMONOCYPHER_SRC="$MONOCYPHER_SRC" > "$build/cmake.log" 2>&1 || { tail -20 "$build/cmake.log"; exit 1; }
+fi
+cmake --build "$L" -j8 --target npf_common npf_mbedtls monocypher anliu > "$build/build.log" 2>&1 \
+    || { tail -20 "$build/build.log"; exit 1; }
+lib() { find "$L" -name "lib$1.a" | head -1; }
 
 echo "== the platform and the test program"
 (cd "$top" && go build ${E2E_RACE:+-race} -o "$build/ycode-platform" ./cmd/ycode-platform)
-# static, with libnpf's internals: the test turns libnpf's VPN bypass off (e2e.c no_bypass)
-L="$build/libnpf"
-cc -std=c99 -Wall -Wextra -O1 -DE2E_MODULE -I"$LIBNPF_SRC/include" "$here/e2e.c" "$L/libnpf_common.a" "$L/libanliu.a" \
-    "$L/libnpf_mbedtls.a" "$L/libmonocypher.a" -lpthread -lm -o "$build/e2e"
+# static, with libnpf's internals: the test turns libnpf's VPN bypass off (e2e.c no_bypass), and checks the probe
+# packets the platform's Go tests made (internal/npf/testdata/vectors_probe.h) with libnpf's own code
+cc -std=c99 -Wall -Wextra -O1 -DE2E_MODULE -I"$LIBNPF_SRC/include" -I"$top/internal/npf/testdata" "$here/e2e.c" \
+    "$(lib npf_common)" "$(lib anliu)" "$(lib npf_mbedtls)" "$(lib monocypher)" -lpthread -lm -o "$build/e2e"
 
 work=$(mktemp -d "$build/run.XXXXXX")
 free_port() { python3 -c 'import socket,sys; s=socket.socket(socket.AF_INET, getattr(socket,"SOCK_"+sys.argv[1])); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])' "$1"; }
 tport=$(free_port STREAM)
 uport=$(free_port DGRAM)
+pport=$(free_port DGRAM)
 if [ "${E2E_RELAY:-udp}" = ws ]; then uport=0; fi
 "$build/ycode-platform" init --data "$work/platform" --name "e2e" --public 127.0.0.1 --port "$tport" --udp-port "$uport"
 
@@ -37,10 +50,12 @@ share_owner=true
 [ -z "${E2E_ACCOUNT-owner@example.com}" ] && share_owner=false
 udp_arg=""
 # E2E_UDP_BIND=0.0.0.0: the relay on the wildcard address (replies from each packet's destination)
-[ "$uport" != 0 ] && udp_arg="--udp ${E2E_UDP_BIND:-127.0.0.1}:$uport"
+# the NAT probe: E1 on the UDP relay's port, E2 on its own (none without a UDP relay)
+probe_arg="--probe-udp -"
+[ "$uport" != 0 ] && udp_arg="--udp ${E2E_UDP_BIND:-127.0.0.1}:$uport" && probe_arg="--probe-udp ${E2E_UDP_BIND:-127.0.0.1}:$pport"
 cat > "$work/start.sh" <<EOF
 #!/bin/sh
-"$build/ycode-platform" serve --data "$work/platform" --listen 127.0.0.1:$tport $udp_arg --dev-tls \
+"$build/ycode-platform" serve --data "$work/platform" --listen 127.0.0.1:$tport $udp_arg $probe_arg --dev-tls \
     --share-needs-owner=$share_owner >> "$work/platform.log" 2>&1 &
 echo \$! > "$work/pid"
 i=0; while ! nc -z 127.0.0.1 $tport 2>/dev/null; do i=\$((i+1)); [ \$i -gt 100 ] && exit 1; sleep 0.1; done
@@ -61,6 +76,15 @@ if [ -n "$E2E_ACCOUNT" ]; then
     export E2E_BY_LOGIN=${E2E_BY_LOGIN-1}
     export E2E_PASSWORD=${E2E_PASSWORD:-owner-password-1}
     "$build/ycode-platform" account add --data "$work/platform" --login "$E2E_ACCOUNT" --password "$E2E_PASSWORD"
+    # the free level without a relay rate: the test's calls follow each other within a minute, past the account's
+    # free starts (30 s a minute), and its 256 KB bursts would then crawl at the free level's 128 kbps
+    python3 - "$work/platform/state.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+s = json.load(open(p))
+s.setdefault("plans", {})["0"] = {"level": 0, "name": "e2e", "monthly_bytes": 0, "relay_kbps": 0, "max_hosts": 0}
+json.dump(s, open(p, "w"))
+PY
 fi
 "$work/start.sh"
 trap 'kill $(cat "$work/pid") 2>/dev/null || true' EXIT INT TERM
@@ -69,7 +93,7 @@ cfg=$("$build/ycode-platform" config --data "$work/platform")
 field() { printf '%s' "$cfg" | python3 -c 'import json,sys; c=json.load(sys.stdin); v=c[sys.argv[1]]; print(v[0] if isinstance(v,list) else v)' "$1"; }
 export E2E_ROOT=$(field roots) E2E_LIST=$(field serverlist) E2E_MODEL_CRED=$(field model_cred)
 export E2E_DIR="$work" E2E_RESTART=${E2E_RESTART:-$work/restart.sh} E2E_SHARE=${E2E_SHARE:-1} E2E_BRIDGE=${E2E_BRIDGE:-1} E2E_DEV_RESTART=${E2E_DEV_RESTART:-1}
-[ "$uport" != 0 ] && export E2E_SWITCH=${E2E_SWITCH:-127.0.0.1:$uport}
+[ "$uport" != 0 ] && export E2E_SWITCH=${E2E_SWITCH:-127.0.0.1:$uport} E2E_PROBE=1
 
 echo "== e2e (platform on 127.0.0.1:$tport, udp relay ${uport}, data $work)"
 set +e
@@ -77,5 +101,5 @@ set +e
 rc=$?
 set -e
 echo "== platform log: $work/platform.log"
-grep -E "login:|enroll:|call |account|restart" "$work/platform.log" | sed 's/^/   /' | tail -40
+grep -E "login:|enroll:|call |account|restart|NAT probe" "$work/platform.log" | sed 's/^/   /' | tail -40
 exit $rc

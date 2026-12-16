@@ -6,7 +6,8 @@ services:
     restart: unless-stopped
     ports:
       - "443:443/tcp"
-      - "3478:3478/udp"
+      - "3478:3478/udp"   # the UDP relay (and the NAT probe's first port)
+      - "3479:3479/udp"   # the NAT probe's second port
     volumes:
       - data:/data
     environment:

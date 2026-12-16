@@ -22,8 +22,9 @@ import (
 
 const usage = `ycode-platform: the platform ycode's remote mode reaches hosts through (libnpf 0.9.28)
 
-  ycode-platform serve  --data DIR [--public HOST] [--listen :443] [--udp :3478] [TLS] [policy]
-        run the platform; with --public and no keys yet in DIR, makes them first (init)
+  ycode-platform serve  --data DIR [--public HOST] [--listen :443] [--udp :3478] [--probe-udp :3479] [TLS] [policy]
+        run the platform; with --public and no keys yet in DIR, makes them first (init); the NAT probe
+        answers on the UDP relay's port and on --probe-udp
   ycode-platform init   --data DIR --public HOST [--name NAME] [--port 443] [--udp-port 3478]
         make the keys: root, intermediates, vendor, model "ycode", the server's Noise key,
         and the signed server list (DIR/keys.json, 0600)
@@ -42,7 +43,8 @@ const usage = `ycode-platform: the platform ycode's remote mode reaches hosts th
 
 TLS: --cert FILE --key FILE, or --dev-tls (a self-signed certificate: libnpf does not
 verify TLS, security.md 7.1), --behind-proxy (plain HTTP to a TLS-terminating proxy in front: a WAF,
-nginx; the URLs stay wss://), or --no-tls (plain ws:// everywhere).
+nginx; the URLs stay wss://; this machine's own addresses count as proxies for X-Forwarded-For, besides
+--trust-proxy), or --no-tls (plain ws:// everywhere).
 Policy: --share-needs-owner (default true), --relay-needs-owner (default false),
 --signup off|invite|open (the web sign-up at first start, default invite; then the console's setting).
 The web pages: the users' at /, the console at /admin (an account with --admin).
@@ -181,7 +183,8 @@ func serve(args []string) {
 	var o initOpts
 	fs.StringVar(&cfg.Data, "data", "", "the data directory")
 	fs.StringVar(&cfg.Listen, "listen", ":443", "the TCP address to listen on (WSS: signaling, WS relay)")
-	udp := fs.String("udp", "", "UDP relay addresses to listen on, comma-separated (default :UDP-PORT when the keys name a UDP relay)")
+	udp := fs.String("udp", "", "UDP relay addresses to listen on, comma-separated (default :UDP-PORT when the keys name a UDP relay; \"-\": none)")
+	probe := fs.String("probe-udp", env("YCP_PROBE_UDP", ":3479"), "the NAT probe's second port (E2; the first is the UDP relay's): the UDP address to listen on (\"-\": none; YCP_PROBE_UDP)")
 	fs.StringVar(&cfg.CertFile, "cert", "", "TLS certificate (PEM)")
 	fs.StringVar(&cfg.KeyFile, "key", "", "TLS key (PEM)")
 	fs.BoolVar(&cfg.DevTLS, "dev-tls", env("YCP_DEV_TLS", "") == "1", "a self-signed TLS certificate (YCP_DEV_TLS=1)")
@@ -215,7 +218,13 @@ func serve(args []string) {
 		}
 		makeKeys(cfg.Data, &o)
 	}
-	if *udp != "" {
+	if *probe != "-" {
+		cfg.ProbeUDP = *probe
+	}
+	cfg.BehindProxy = *behind
+	if *udp == "-" {
+		cfg.UDPListen = nil
+	} else if *udp != "" {
 		cfg.UDPListen = strings.Split(*udp, ",")
 	} else if k, err := server.LoadKeys(cfg.Data); err == nil && len(k.RelayUDP) > 0 {
 		_, p, _ := net.SplitHostPort(k.RelayUDP[0])

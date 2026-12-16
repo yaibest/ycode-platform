@@ -226,6 +226,10 @@ func (s *Server) onLogin(c *Conn, m *Msg) {
 	if s.keys.ListSerial > d.SlSerial {
 		w["server_list"] = s.keys.ServerList
 	}
+	if s.relay.nat != nil {
+		s.keysInto(c.ticketID(), w)
+		s.keysAtLogin(c, time.Now())
+	}
 	// in the routing table; the identity's connection before is replaced
 	s.mu.Lock()
 	var old *Conn

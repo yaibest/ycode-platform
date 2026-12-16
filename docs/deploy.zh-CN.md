@@ -16,17 +16,20 @@ YCode 平台只有一个程序 `ycode-platform`，它做两件事：
 | | 平台 | 中转服务器 |
 |---|---|---|
 | 系统 | 有 systemd 或 Docker 的 Linux（amd64 或 arm64；没有 Docker 时安装程序可以帮你装） | 同左 |
-| 端口 | TCP 443（网页、信令、WS 中转），UDP 3478（UDP 中转） | TCP 443，UDP 3478（换别的也行） |
+| 端口 | TCP 443（网页、信令、WS 中转），UDP 3478（UDP 中转、NAT 探测），UDP 3479（NAT 探测的第二个端口） | TCP 443，UDP 3478（换别的也行） |
 | 名字 | 解析到它的域名（自动申请 Let's Encrypt 证书），或前面放 WAF / 反向代理，或你自己的证书；测试时用 IP 加自签名证书 | IP 或域名，不需要证书 |
 
 在防火墙和云服务商的安全组里放行这两个端口：
 
 ```sh
-ufw allow 443/tcp && ufw allow 3478/udp                      # 用 ufw 的 Ubuntu、Debian
-firewall-cmd --permanent --add-port=443/tcp --add-port=3478/udp && firewall-cmd --reload   # RHEL、Fedora
+ufw allow 443/tcp && ufw allow 3478/udp && ufw allow 3479/udp          # 用 ufw 的 Ubuntu、Debian
+firewall-cmd --permanent --add-port=443/tcp --add-port=3478/udp --add-port=3479/udp && firewall-cmd --reload   # RHEL、Fedora
 ```
 
-UDP 3478 不通时 YCode 照样能用：会话改走 TCP 443 上的 WebSocket 中转。走 UDP 更快。
+（中转服务器只要 TCP 443 和 UDP 3478。）
+
+UDP 3478 不通时 YCode 照样能用：会话改走 TCP 443 上的 WebSocket 中转。走 UDP 更快。YCode 的电脑登录时向 UDP 3478 和
+3479 测自己的 NAT（UDP 通不通，路由器怎么分配端口：以后直连要用）；3479 不通时仍能知道 UDP 通，其余测不出。
 
 ## 安装向导
 
@@ -68,7 +71,7 @@ curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/in
    - *放在反向代理后面*：任何一种都行（nginx、Caddy、Traefik、WAF、负载均衡、CDN）。证书在代理那里，由它提供 HTTPS；平台在本机端口（默认 8080）上用明文 HTTP。这台机器装了 nginx 时，向导会问要不要替你写好站点配置。见[放在反向代理后面](#放在反向代理后面)。
    - *使用我自己的证书文件*：PEM 证书（完整链）和私钥，会复制进数据目录（容器：`/etc/ycode-platform/tls`，只读挂载）。
    - *测试：自签名证书*：只有 IP 也行。浏览器会警告；YCode 用平台链接导入（最后会打出来）。
-3. **地址和端口**：默认 TCP 443、UDP 3478。在代理后面时：对外的域名和 HTTPS 端口、本机端口、代理是不是在这台机器上。
+3. **地址和端口**：默认 TCP 443、UDP 3478 和 3479。在代理后面时：对外的域名和 HTTPS 端口、本机端口、代理是不是在这台机器上。
 4. **平台名称**（YCode 里显示）和**第一个管理员的邮箱**。密码在最后显示一次。机器上已经有平台时，密钥和账号都保留，不再创建管理员。
 5. **注册方式**：仅限邀请（默认）、开放注册、关闭。之后可以在控制台修改。
 
@@ -137,12 +140,12 @@ curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/in
 
 ## 放在反向代理后面
 
-前面可以是任何一种反向代理：nginx、Caddy、Traefik、HAProxy、WAF、云负载均衡、CDN。平台只要它做到几件事：证书在代理那里，由它在 443 上提供 HTTPS；它用明文 HTTP 把所有请求转给平台的本机端口，包括 WebSocket 升级，即 `/sig`（信令）、`/relay`（WS 中转）、`/node`（中转服务器）。UDP 3478 直接到平台，不经过代理。
+前面可以是任何一种反向代理：nginx、Caddy、Traefik、HAProxy、WAF、云负载均衡、CDN。平台只要它做到几件事：证书在代理那里，由它在 443 上提供 HTTPS；它用明文 HTTP 把所有请求转给平台的本机端口，包括 WebSocket 升级，即 `/sig`（信令）、`/relay`（WS 中转）、`/node`（中转服务器）。UDP 3478 和 3479 直接到平台，不经过代理。
 
 平台在代理后面时（`serve --behind-proxy`）是这样工作的：
 
 - 它用明文 HTTP 监听，给 YCode 的地址仍然是对外端口上的 `wss://`。
-- 它只信任 `--trust-proxy`（`YCP_TRUST_PROXY`）里列出的代理发来的 `X-Forwarded-For`。对这些请求，客户端是从右往左第一个不属于你的代理的地址；客户端自己往这个头里写的东西在更左边，不会被采信。没有可信代理时，所有客户端看起来都是代理：按 IP 的限制会把所有人算在一起，中转服务器也猜不出自己的地址。
+- 它只信任 `--trust-proxy`（`YCP_TRUST_PROXY`）里列出的代理发来的 `X-Forwarded-For`。对这些请求，客户端是从右往左第一个不属于你的代理的地址；客户端自己往这个头里写的东西在更左边，不会被采信。没有可信代理时，所有客户端看起来都是代理：按 IP 的限制会把所有人算在一起，中转服务器也猜不出自己的地址。这台机器自己的地址不用列出也信任：本机的代理可能从其中任何一个连过来（主机网络里的 WAF 连 `172.17.0.1:8080` 时，来源是服务器的公网 IP）。
 - 监听在哪里，向导会先问代理在哪里运行：
   - **这台机器上，并且装了 Docker**：监听 Docker 的网桥地址 `172.17.0.1:8080`（`docker0` 的地址，没改过 Docker 配置时就是 `172.17.0.1`）。不管是哪种代理，上游都填 `http://172.17.0.1:8080`。本机的程序能访问这个地址，任何 Docker 网络里的容器也能访问；代理在容器里时（WAF、Nginx Proxy Manager、Traefik 等）不能用 `127.0.0.1`，那是容器自己的回环地址。外网访问不到这个地址。信任 `127.0.0.1` 和 Docker 的网段（`172.16.0.0/12`，以及这台机器上 `192.168.x`、`10.x` 的 Docker 网络），因为容器里的代理用的是它自己网络里的地址。服务在 Docker 之后启动（这个地址是 Docker 建的）；装成容器时使用主机网络，自己监听这个地址。
   - **这台机器上，没有 Docker**：监听 `127.0.0.1:8080`，信任 `127.0.0.1`。
@@ -160,7 +163,7 @@ curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/in
 3. **把客户端地址放进 `X-Forwarded-For`**。
 4. **如果代理还带防护**（WAF、人机验证、挑战、频率限制、CDN 的安全规则）：放行下面这些路径。它们是 YCode 和中转服务器的加密 WebSocket 和接口调用，不是浏览器，答不了验证：
    `/sig`、`/relay`、`/node`、`/.well-known/ycode-platform.json`、`/api/link/`、`/api/whoami`、`/install.sh`、`/install/`、`/healthz`。网页（`/`、`/app`、`/admin` 和 `/api/` 的其余部分）可以继续防护。
-5. **UDP 3478** 直接到这台机器：反向代理不转 UDP。
+5. **UDP 3478 和 3479** 直接到这台机器：反向代理不转 UDP。
 
 **装好后向导会从外面检查一遍**，和 YCode、浏览器访问的方式一样：
 
@@ -216,7 +219,7 @@ plat.example.com {
 
 **有控制台的 WAF**（常常和平台在同一台机器的 Docker 里）：添加站点和证书，上游填 `http://172.17.0.1:8080`，开启 WebSocket 并把超时设长，再给第 4 步里的路径加一条放行规则。
 
-**CDN**（例如 Cloudflare）：用 `--trust-proxy` 信任它的地址段，或者中间再放一层你自己的代理。UDP 3478 放在不经 CDN 代理的地址上。
+**CDN**（例如 Cloudflare）：用 `--trust-proxy` 信任它的地址段，或者中间再放一层你自己的代理。UDP 3478 和 3479 放在不经 CDN 代理的地址上。
 
 ## 用 Docker
 
@@ -231,7 +234,7 @@ plat.example.com {
 
 ```sh
 docker run -d --name ycode-platform --restart unless-stopped -v ycode-platform:/data \
-    -p 443:443 -p 3478:3478/udp -e YCP_DOMAIN=plat.example.com -e YCP_ADMIN=you@example.com \
+    -p 443:443 -p 3478:3478/udp -p 3479:3479/udp -e YCP_DOMAIN=plat.example.com -e YCP_ADMIN=you@example.com \
     ghcr.io/yaibest/ycode-platform:latest
 docker logs ycode-platform        # 第一个管理员的密码，只显示一次
 ```
@@ -242,7 +245,7 @@ docker logs ycode-platform        # 第一个管理员的密码，只显示一�
 docker run -d --name ycode-platform --restart unless-stopped -v ycode-platform:/data --network host \
     -e YCP_PUBLIC=plat.example.com -e YCP_BEHIND_PROXY=1 -e YCP_TRUST_PROXY=127.0.0.1,::1,172.16.0.0/12 \
     -e YCP_ADMIN=you@example.com ghcr.io/yaibest/ycode-platform:latest \
-    serve --data /data --listen 172.17.0.1:8080 --udp :3478
+    serve --data /data --listen 172.17.0.1:8080 --udp :3478 --probe-udp :3479
 ```
 
 仓库里的 `compose.yaml` 是第一种。设置从环境变量来：
@@ -251,8 +254,9 @@ docker run -d --name ycode-platform --restart unless-stopped -v ycode-platform:/
 |---|---|
 | `YCP_DOMAIN` | 为这个域名申请 Let's Encrypt 证书 |
 | `YCP_PUBLIC` | 不用 `YCP_DOMAIN` 时，对外的域名或 IP |
-| `YCP_BEHIND_PROXY=1` | 在负责 TLS 的 WAF / 代理后面：明文 HTTP，地址仍是 `wss://` |
+| `YCP_BEHIND_PROXY=1` | 在负责 TLS 的 WAF / 代理后面：明文 HTTP，地址仍是 `wss://`；本机自己的地址都算代理 |
 | `YCP_TRUST_PROXY` | 信任哪些代理的 `X-Forwarded-For`（IP 或 CIDR，逗号分隔） |
+| `YCP_PROBE_UDP` | NAT 探测的第二个端口（默认 `:3479`；对外映射成同一个端口号；`-` 不开） |
 | `YCP_DEV_TLS=1` | 自签名证书（测试） |
 | `YCP_NO_TLS=1` | 全程明文 `ws://`（测试） |
 | `YCP_ADMIN` | 第一个管理员（还没有账号时） |
@@ -323,7 +327,8 @@ docker run --rm -v ycode-platform:/data -v "$PWD":/b alpine tar czf /b/ycode-pla
 | 起来了没有 | `curl -k https://127.0.0.1/healthz`；在代理后面时先 `curl http://172.17.0.1:8080/healthz`（或 `127.0.0.1`），再 `curl https://plat.example.com/healthz` |
 | Let's Encrypt 申请失败 | 域名是否解析到这里（`dig +short plat.example.com`）；公网能否访问 TCP 443；日志会写原因 |
 | 在 WAF 后面 YCode 连不上 | 检查 WebSocket：`curl -i -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' https://plat.example.com/sig` 必须返回 `101`；返回验证页或 `403` 说明 WAF 拦了 YCode 的路径（放行它们） |
-| 平台看到的是代理的地址 | `curl https://plat.example.com/api/whoami` 显示的是代理：代理要设置 `X-Forwarded-For`，`--trust-proxy` 要包含它的地址（容器还要包含 Docker 网桥） |
+| 平台看到的是代理的地址 | `curl https://plat.example.com/api/whoami` 显示的是代理：代理要设置 `X-Forwarded-For`，`--trust-proxy` 要包含它的地址，除非是本机自己的地址（`--behind-proxy` 时信任：回环、Docker 网桥、公网 IP）；平台在容器里、代理在容器外时，`--trust-proxy` 要包含 Docker 网桥 |
 | 中转服务器加入不了 | 看它的日志（`journalctl -u ycode-relay`、`docker logs ycode-relay`）：令牌是不是最新的（新令牌会让旧的作废）；`--control` 是平台地址加 `/node`；时钟是否准确 |
 | 会话走 WS 中转而不是 UDP | 某处挡了 UDP 3478（防火墙、安全组、客户端的网络）；YCode 状态栏的卡片会写原因 |
+| YCode 的日志里是 `nat: udp=0` | 电脑的 NAT 探测在 UDP 3478 上没有回应：防火墙或安全组，或者平台用了 `--udp -`（没有 UDP 中转就不探测） |
 | YCode 提示平台变了 | 这个地址现在给的是另一个平台（另一个 `keys.json`）：可能重装时没有恢复备份，或者那不是你的服务器 |

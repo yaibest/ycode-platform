@@ -48,13 +48,13 @@ With Docker (`compose.yaml` the same):
 
 ```sh
 docker run -d --name ycode-platform --restart unless-stopped -v ycode-platform:/data \
-    -p 443:443 -p 3478:3478/udp -e YCP_DOMAIN=plat.example.com -e YCP_ADMIN=you@example.com \
+    -p 443:443 -p 3478:3478/udp -p 3479:3479/udp -e YCP_DOMAIN=plat.example.com -e YCP_ADMIN=you@example.com \
     ghcr.io/yaibest/ycode-platform:latest
 docker logs ycode-platform        # the first administrator's password, once
 ```
 
 The settings come by the environment: `YCP_DOMAIN`, `YCP_PUBLIC`, `YCP_ADMIN`,
-`YCP_BEHIND_PROXY=1`, `YCP_TRUST_PROXY`, `YCP_DEV_TLS=1`, `YCP_ACME_EMAIL`; a relay server's `YCP_JOIN`,
+`YCP_BEHIND_PROXY=1`, `YCP_TRUST_PROXY`, `YCP_PROBE_UDP`, `YCP_DEV_TLS=1`, `YCP_ACME_EMAIL`; a relay server's `YCP_JOIN`,
 `YCP_CONTROL`, `YCP_PUBLIC`, `YCP_REGION`.
 
 **Relay servers**: the console's "add relay server" gives two lines with the join
@@ -105,7 +105,8 @@ with the UDP relay at `platform.example.com:3478`, then serves:
 | Port | What |
 |---|---|
 | TCP 443 (`--listen`) | WSS: signaling at `/sig` (Noise XK inside), the WS relay at `/relay`; the web pages and their API (`/`, `/admin`, `/api`); `/install.sh` and `/install/` for relay servers; `/.well-known/ycode-platform.json`: the platform's config, which a ycode client fetches when given only this address (`ycode remote platform set plat.example.com`: it shows the name and the fingerprint, and warns when an address it knew gives another root) |
-| UDP 3478 (`--udp`, default `:<udp-port>`) | the UDP relay |
+| UDP 3478 (`--udp`, default `:<udp-port>`; `-` none) | the UDP relay, and the NAT probe's first endpoint (E1) on the same socket |
+| UDP 3479 (`--probe-udp`, default `:3479`; `-` none) | the NAT probe's second endpoint (E2): the same IP, another port. Without it a host still learns whether it has UDP and its public address, not its port allocation or filtering. Only with a UDP relay |
 
 Then give ycode the platform config (the same file on the host and on the device):
 
@@ -127,13 +128,15 @@ ACME tls-alpn-01 on the same port, kept in `data/acme`), `--cert`/`--key`, or ru
 it listens in plain HTTP and the server list keeps `wss://` on the public port, the
 proxy terminating TLS. `--trust-proxy IP,CIDR` then names the proxies whose
 `X-Forwarded-For` tells the client's address (without it every client is the
-proxy). `--no-tls` is plain `ws://` everywhere (a test).
+proxy); with `--behind-proxy` this machine's own addresses (`127.0.0.1`, Docker's
+bridge, its public IP: a proxy here connecting to a bridge address comes from that)
+count as proxies too. `--no-tls` is plain `ws://` everywhere (a test).
 
 ### Commands
 
 | Command | Does |
 |---|---|
-| `serve --data DIR [--public HOST] [--listen :443] [--udp ADDR,...] [TLS] [policy]` | runs the platform (makes the keys first when there are none and `--public` is given) |
+| `serve --data DIR [--public HOST] [--listen :443] [--udp ADDR,...\|-] [--probe-udp ADDR\|-] [TLS] [policy]` | runs the platform (makes the keys first when there are none and `--public` is given) |
 | `init --data DIR --public HOST [--name NAME] [--port 443] [--udp-port 3478] [--no-tls]` | makes the keys only |
 | `serverlist --data DIR [--url wss://...] [--relay-ws wss://...] [--relay-udp IP:PORT,...\|-]` | signs a new server list (a higher serial: nodes refuse a lower one); restart `serve` to hand it out (nodes get it at their next login) |
 | `config --data DIR [--link]` | the platform config for ycode |
@@ -274,6 +277,21 @@ Against libnpf 0.9.28's protocol (`docs/protocol/signaling.md`,
   replacements in an hour freezes the number for an hour), `redirect`.
   The UDP carriage of signaling is not implemented: the server list has no
   `udp`, so libnpf uses the WebSocket only.
+- **NAT probing** (nat-traversal.md 4.1, 4.2, 6.4): `welcome` and the daily
+  `keys` event (pushed in the hour before UTC midnight, each connection at its
+  own second) carry the `ticket` (the node's number or the client id, 24 h),
+  `ticket_expires`, today's and tomorrow's `probe_keys` (from `probe_master` in
+  `keys.json`) and `probe`: E1 the UDP relay's first public address (its socket:
+  a packet the relay does not authenticate as its own and of 96–200 bytes is
+  tried as a probe), E2 the same IP on `--probe-udp`. `BIND_REQ` gets the
+  source address, the server's time and the address proof; `BOUNCE_REQ` an
+  acknowledgement and one `BIND_RESP` to the requester's other mapping (its IP
+  only), the two no longer than the request; today's or yesterday's key, a
+  ticket of ours, `ts_ms` within 60 s, 20 a second per ticket and 200 per IP
+  (bursts of twice that); anything else is dropped unanswered. No E3 (another
+  server's IP) yet: a host whose E1 and E2 mappings are the same has mapping
+  `UNKNOWN`. `nat_report` keeps the profile, and `pub_ip` counts as seen when
+  its `pub_proof` checks (nothing uses that yet).
 - **Enrolment** (`enroll`, one model `ycode`): the vendor chain (vendor issuer
   intermediate → vendor certificate → model certificate) and the
   registration, both signatures over the handshake hash, the hardware
@@ -288,9 +306,9 @@ Against libnpf 0.9.28's protocol (`docs/protocol/signaling.md`,
 - **Calls**: `call` → `incoming` → `call_accepted` / `call_rejected`, the
   handshake carried (`hs`, `cpace`, `handshake` step 3, at most 8 messages of
   512 bytes), `handshake_done`, `call_established`, `call_end` / `call_ended`,
-  the 20 s answer limit, call records. No hole punching: no `probe` endpoints
-  in `welcome`, no `punch_start`, candidates not passed on, so sessions stay
-  on the relay. `grant_get` and `auth: grant` are refused (no hosted trust).
+  the 20 s answer limit, call records. No hole punching: no `punch_start`,
+  candidates not passed on, so sessions stay on the relay (a session moved to
+  the WS relay comes back to the UDP relay once the NAT probe says UDP works). `grant_get` and `auth: grant` are refused (no hosted trust).
 - **Relays**: per side allocations made before the `incoming` (the caller's in
   the call's reply); the UDP relay (`RELAY_BIND` with the cookie challenge,
   `kseq` replay protection, the bind rate limit, `RELAY_DATA` headers
@@ -316,8 +334,8 @@ The web pages (above): accounts made by sign-up or in the console as well, an
 account's `admin`, `disabled`, `pending` and unverified (refused at every
 login, signaling included); plans and quotas, claim codes, relay servers.
 
-Not implemented (later): UDP signaling carriage, NAT probing and hole
-punching, payment (plans are set by an admin), multiple signaling servers, hosted trust
+Not implemented (later): UDP signaling carriage, hole punching (and E3, the
+NAT probe on a second IP), payment (plans are set by an admin), multiple signaling servers, hosted trust
 (`grant`), terminal approval and primary devices, device lists and binding,
 public mappings, hosted services, `node_enroll`.
 

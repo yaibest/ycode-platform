@@ -180,7 +180,17 @@ o.overrides = "remote_admin = off\n";
 3. **Owner on the host needs `by_login`** (section 2), or the platform's
    `--share-needs-owner=false`.
 4. **No hole punching yet**: every session is relayed (UDP relay, WS relay as
-   fallback). Relay traffic is not limited (one free tier); `calls.jsonl`
+   fallback). The NAT probe is there (`welcome`'s `ticket`, `probe_keys`,
+   `probe`: E1 on the UDP relay's port, E2 on `--probe-udp`; no E3), so a node's
+   profile is `udp=1` with its allocation and filtering, the mapping `UNKNOWN`
+   while there is no second server. E1 shares the UDP relay's address: an
+   unpatched libnpf 0.9.28 hands every datagram from a probe endpoint's
+   address to a running probe (`npf_natprobe_input` returns 1 also for what is
+   not a `BIND_RESP`), so while a node measures its NAT (login, a network
+   change; up to 2.2 s with the filtering test) the relay's datagrams to it
+   are lost and AnLiu sends them again. ycode's libnpf has the fix (its
+   `patches/0005-natprobe-input-only-bind-resp.patch`); the e2e builds that
+   copy. Relay traffic is not limited (one free tier); `calls.jsonl`
    records the bytes.
 5. **No UDP signaling**: the server list has no `udp`, so libnpf uses WSS only
    (its documented fallback; `npf_node_udp_sig` then reports `off`).

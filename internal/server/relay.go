@@ -144,6 +144,9 @@ type Relay struct {
 
 	probes   probeLimit // nodes.go: the probes' rate by source address
 	probeCap int        // the load a probe answers with is of this many sessions
+
+	nat        *natProbe  // natprobe.go: the NAT probe server (E1 on these sockets, E2 on probeSocks); nil none
+	probeSocks []*udpSock // E2's
 }
 
 func newRelay(s *Server) *Relay {
@@ -172,7 +175,7 @@ func (r *Relay) listenUDP(addr string) error {
 }
 
 func (r *Relay) close() {
-	for _, us := range r.socks {
+	for _, us := range append(r.socks, r.probeSocks...) {
 		us.raw.Close()
 	}
 	r.mu.Lock()
@@ -202,7 +205,10 @@ func (r *Relay) readUDP(us *udpSock) {
 		if r.probe(f, buf[:n]) {
 			continue
 		}
-		r.input(f, append([]byte{}, buf[:n]...))
+		// the relay's packets first (each authenticates under its allocation's key), then E1's NAT probes
+		if b := append([]byte{}, buf[:n]...); !r.input(f, b) && r.nat != nil {
+			r.nat.input(f, b, r.sendUDP)
+		}
 	}
 }
 
@@ -576,7 +582,8 @@ func (r *Relay) cookieOK(a *Alloc, from *net.UDPAddr, c []byte) bool {
 	return false
 }
 
-func (r *Relay) input(f *udpFrom, b []byte) {
+// input: true when b was the relay's (authenticated under an allocation's key)
+func (r *Relay) input(f *udpFrom, b []byte) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	// RELAY_DATA first: the masked hint finds the allocation, one SipHash checks it
@@ -586,25 +593,28 @@ func (r *Relay) input(f *udpFrom, b []byte) {
 		if a := r.byHint[k]; a != nil && a.mode == "udp" {
 			if seq, ok := a.rd.Open(npf.DirReq, h, b); ok {
 				r.data(a, seq, b, f)
-				return
+				return true
 			}
 		}
 	}
 	// a control packet: hint(4) in the clear
 	if len(b) < 4+npf.SivTag+npf.PktHdr {
-		return
+		return false
 	}
 	var k [3]byte
 	copy(k[:], b[:3])
 	a := r.byHint[k]
 	if a == nil || a.id[3] != b[3] || a.mode != "udp" {
-		return
+		return false
 	}
 	p, err := a.siv.PktOpen(npf.DirReq, b[4:])
-	if err != nil || p.Type != pktRelayBind {
-		return
+	if err != nil {
+		return false
 	}
-	r.bind(a, p, f, len(b))
+	if p.Type == pktRelayBind {
+		r.bind(a, p, f, len(b))
+	}
+	return true
 }
 
 func (r *Relay) ack(a *Alloc, to *udpFrom, txid []byte, ts uint32, state int, kseq uint64, flags int, wireLen int) {

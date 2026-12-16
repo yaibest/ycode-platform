@@ -3,7 +3,7 @@
 #
 #   ghcr.io/yaibest/ycode-platform   the platform (target "platform", the default)
 #     docker run -d --name ycode-platform --restart unless-stopped -v ycode-platform:/data \
-#         -p 443:443 -p 3478:3478/udp -e YCP_DOMAIN=plat.example.com -e YCP_ADMIN=you@example.com IMAGE
+#         -p 443:443 -p 3478:3478/udp -p 3479:3479/udp -e YCP_DOMAIN=plat.example.com -e YCP_ADMIN=you@example.com IMAGE
 #     docker logs ycode-platform        (the first administrator's password, once)
 #   behind a TLS proxy: -e YCP_PUBLIC=plat.example.com -e YCP_NO_TLS=1; a test: -e YCP_DEV_TLS=1
 #
@@ -48,7 +48,7 @@ LABEL org.opencontainers.image.title="ycode-platform" \
 COPY --from=build /ycode-platform /ycode-platform
 COPY LICENSE /LICENSE
 VOLUME /data
-EXPOSE 443/tcp 3478/udp
+EXPOSE 443/tcp 3478/udp 3479/udp
 USER root
 ENTRYPOINT ["/ycode-platform"]
-CMD ["serve", "--data", "/data", "--listen", ":443", "--udp", ":3478"]
+CMD ["serve", "--data", "/data", "--listen", ":443", "--udp", ":3478", "--probe-udp", ":3479"]

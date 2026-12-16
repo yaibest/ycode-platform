@@ -20,17 +20,21 @@ read, whatever its certificate.
 | | The platform | A relay server |
 |---|---|---|
 | System | Linux (amd64 or arm64) with systemd, or with Docker (the installer can install Docker) | the same |
-| Ports | TCP 443 (web, signaling, the WS relay), UDP 3478 (the UDP relay) | TCP 443, UDP 3478 (any others will do) |
+| Ports | TCP 443 (web, signaling, the WS relay), UDP 3478 (the UDP relay, the NAT probe), UDP 3479 (the NAT probe's second port) | TCP 443, UDP 3478 (any others will do) |
 | A name | a domain pointing at it (for a Let's Encrypt certificate), or a reverse proxy in front (of any kind), or your own certificate; an IP and a self-signed certificate for a test | an IP or a name, no certificate needed |
 
 Open the ports in the firewall and in your cloud provider's security group:
 
 ```sh
-ufw allow 443/tcp && ufw allow 3478/udp                      # Ubuntu, Debian with ufw
-firewall-cmd --permanent --add-port=443/tcp --add-port=3478/udp && firewall-cmd --reload   # RHEL, Fedora
+ufw allow 443/tcp && ufw allow 3478/udp && ufw allow 3479/udp          # Ubuntu, Debian with ufw
+firewall-cmd --permanent --add-port=443/tcp --add-port=3478/udp --add-port=3479/udp && firewall-cmd --reload   # RHEL, Fedora
 ```
 
-When UDP 3478 is blocked YCode still works: sessions move to the WebSocket relay on TCP 443. UDP is faster.
+(A relay server needs only TCP 443 and UDP 3478.)
+
+When UDP 3478 is blocked YCode still works: sessions move to the WebSocket relay on TCP 443. UDP is faster. YCode
+computers measure their NAT against UDP 3478 and 3479 when they log in (whether UDP works, and how their router maps
+ports: what direct connections will need); with 3479 blocked they still find UDP, not the rest.
 
 ## The guided installer
 
@@ -85,7 +89,7 @@ The wizard asks:
      folder (a container: `/etc/ycode-platform/tls`, mounted read-only).
    - *A test: a self-signed certificate*: an IP address is enough. Browsers warn; YCode takes it by the platform's
      link (printed at the end).
-3. **The address and the ports**: TCP 443 and UDP 3478 by default. Behind a proxy: the public name and HTTPS port,
+3. **The address and the ports**: TCP 443, UDP 3478 and 3479 by default. Behind a proxy: the public name and HTTPS port,
    the local port, and whether the proxy is on this machine.
 4. **The platform's name** (shown in YCode) and **the first administrator's email**. Its password is printed once,
    at the end. When the machine already has a platform, its keys and accounts are kept and no administrator is
@@ -169,7 +173,7 @@ all the options.
 Any reverse proxy can be in front: nginx, Caddy, Traefik, HAProxy, a WAF, a cloud load balancer, a CDN. The
 platform only needs it to do a few things. The proxy has the certificate and serves HTTPS on 443, and forwards
 everything to the platform's local port in plain HTTP, WebSocket upgrades included: `/sig` (signaling), `/relay`
-(the WS relay), `/node` (relay servers). UDP 3478 goes to the platform directly, never through the proxy.
+(the WS relay), `/node` (relay servers). UDP 3478 and 3479 go to the platform directly, never through the proxy.
 
 What the platform does behind one (`serve --behind-proxy`):
 
@@ -177,7 +181,9 @@ What the platform does behind one (`serve --behind-proxy`):
 - It believes `X-Forwarded-For` only from the proxies named by `--trust-proxy` (`YCP_TRUST_PROXY`). From those, the
   client is the rightmost address that is not a proxy of yours. Anything a client writes into the header itself is
   further left and ignored. Without a trusted proxy every client would look like the proxy: limits per IP would
-  count everyone together, and relay servers could not tell their address.
+  count everyone together, and relay servers could not tell their address. This machine's own addresses are
+  believed too, named or not: a proxy here may connect from any of them (a WAF in the host's network reaching
+  `172.17.0.1:8080` comes from the server's public IP).
 - Where it listens, the wizard asks where the proxy runs:
   - **On this machine, with Docker here**: on Docker's bridge address, `172.17.0.1:8080` (the address `docker0`
     has: `172.17.0.1` unless Docker was set up otherwise). The upstream is `http://172.17.0.1:8080` for every kind of
@@ -210,7 +216,7 @@ The installer prints this list with your addresses filled in:
    they cannot answer a challenge:
    `/sig`, `/relay`, `/node`, `/.well-known/ycode-platform.json`, `/api/link/`, `/api/whoami`, `/install.sh`,
    `/install/`, `/healthz`. The web pages (`/`, `/app`, `/admin` and the rest of `/api/`) can keep their protection.
-5. **UDP 3478** to this machine directly: a reverse proxy does not carry it.
+5. **UDP 3478 and 3479** to this machine directly: a reverse proxy does not carry them.
 
 **After installing, the wizard checks it from outside**, the way YCode and a browser reach it:
 
@@ -272,7 +278,7 @@ the upstream to `http://172.17.0.1:8080`, turn WebSocket on with a long timeout,
 in step 4.
 
 **A CDN** (such as Cloudflare): trust its address ranges with `--trust-proxy`, or put a proxy of yours in between.
-Keep UDP 3478 on an address the CDN does not proxy.
+Keep UDP 3478 and 3479 on an address the CDN does not proxy.
 
 ## With Docker
 
@@ -288,7 +294,7 @@ platform:
 
 ```sh
 docker run -d --name ycode-platform --restart unless-stopped -v ycode-platform:/data \
-    -p 443:443 -p 3478:3478/udp -e YCP_DOMAIN=plat.example.com -e YCP_ADMIN=you@example.com \
+    -p 443:443 -p 3478:3478/udp -p 3479:3479/udp -e YCP_DOMAIN=plat.example.com -e YCP_ADMIN=you@example.com \
     ghcr.io/yaibest/ycode-platform:latest
 docker logs ycode-platform        # the first administrator's password, once
 ```
@@ -299,7 +305,7 @@ Behind a proxy on this machine (the host's network, listening on Docker's bridge
 docker run -d --name ycode-platform --restart unless-stopped -v ycode-platform:/data --network host \
     -e YCP_PUBLIC=plat.example.com -e YCP_BEHIND_PROXY=1 -e YCP_TRUST_PROXY=127.0.0.1,::1,172.16.0.0/12 \
     -e YCP_ADMIN=you@example.com ghcr.io/yaibest/ycode-platform:latest \
-    serve --data /data --listen 172.17.0.1:8080 --udp :3478
+    serve --data /data --listen 172.17.0.1:8080 --udp :3478 --probe-udp :3479
 ```
 
 `compose.yaml` in the repository is the first one. The settings come from the environment:
@@ -308,8 +314,9 @@ docker run -d --name ycode-platform --restart unless-stopped -v ycode-platform:/
 |---|---|
 | `YCP_DOMAIN` | a certificate from Let's Encrypt for this name |
 | `YCP_PUBLIC` | the public name or IP, when not `YCP_DOMAIN` |
-| `YCP_BEHIND_PROXY=1` | behind a TLS-terminating WAF or proxy: plain HTTP, the URLs stay `wss://` |
+| `YCP_BEHIND_PROXY=1` | behind a TLS-terminating WAF or proxy: plain HTTP, the URLs stay `wss://`; this machine's own addresses count as proxies |
 | `YCP_TRUST_PROXY` | the proxies whose `X-Forwarded-For` names the client (IPs or CIDRs, comma-separated) |
+| `YCP_PROBE_UDP` | the NAT probe's second port (default `:3479`; published under the same number; `-` none) |
 | `YCP_DEV_TLS=1` | a self-signed certificate (a test) |
 | `YCP_NO_TLS=1` | plain `ws://` everywhere (a test) |
 | `YCP_ADMIN` | the first administrator (with no account yet) |
@@ -381,7 +388,8 @@ mean to.
 | is it up? | `curl -k https://127.0.0.1/healthz`; behind a proxy `curl http://172.17.0.1:8080/healthz` (or `127.0.0.1`), then `curl https://plat.example.com/healthz` |
 | Let's Encrypt fails | the domain points here (`dig +short plat.example.com`); TCP 443 is reachable from outside; the log says why |
 | behind a WAF: YCode cannot connect | the WebSocket check: `curl -i -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' https://plat.example.com/sig` must answer `101`; a challenge page or `403` means the WAF blocks YCode's paths (allow them) |
-| the platform sees the proxy's address | `curl https://plat.example.com/api/whoami` shows the proxy: it must set `X-Forwarded-For`, and `--trust-proxy` must name its address (a container: Docker's bridge too) |
+| the platform sees the proxy's address | `curl https://plat.example.com/api/whoami` shows the proxy: it must set `X-Forwarded-For`, and `--trust-proxy` must name its address unless it is one of this machine's own (with `--behind-proxy` they are believed: loopback, Docker's bridge, the public IP); a platform in a container behind a proxy outside it: Docker's bridge in `--trust-proxy` |
 | a relay server does not join | its log (`journalctl -u ycode-relay`, `docker logs ycode-relay`): the token is the newest one (a new one voids the old); `--control` is the platform's address with `/node`; the clocks are right |
 | sessions are on the WS relay, not UDP | UDP 3478 is blocked somewhere (the firewall, the security group, the client's network); YCode's status bar card says why |
+| YCode's log says `nat: udp=0` | the computer's NAT probe got no answer on UDP 3478: the firewall or the security group, or the platform runs with `--udp -` (no UDP relay: no probe) |
 | YCode says the platform changed | the address now gives another platform (another `keys.json`): it was reinstalled without the backup, or it is not your server |

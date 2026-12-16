@@ -43,7 +43,7 @@ say() { printf '%s\n' "$*"; }
 die() { printf 'install: %s\n' "$*" >&2; exit 1; }
 
 mode=platform; domain=''; public=''; cert=''; key=''; proxy=0; admin=''; name='ycode platform'
-port=443; udp=3478; token=''; control=''; base=''; insecure=0; uninstall=0; region=''; extra=''
+port=443; udp=3478; pudp=''; token=''; control=''; base=''; insecure=0; uninstall=0; region=''; extra=''
 update=0; interactive=0; lang=''; devtls=0; lport=''; bind=''; trust=''; method=linux; tag=''; nginx=0
 [ $# = 0 ] && interactive=2   # (no options: the wizard when there is a terminal to ask on)
 while [ $# -gt 0 ]; do
@@ -62,6 +62,7 @@ while [ $# -gt 0 ]; do
         --name) name=$2; shift ;;
         --port) port=$2; shift ;;
         --udp-port) udp=$2; shift ;;
+        --probe-port) pudp=$2; shift ;;     # (the NAT probe's second UDP port, default 3479)
         --token) token=$2; shift ;;
         --control) control=$2; shift ;;
         --region) region=$2; shift ;;
@@ -82,6 +83,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(id -u)" = 0 ] || die "run it as root (sudo sh -s -- ...)"
+probe_port() { [ -n "$pudp" ] || { pudp=3479; [ "$udp" = 3479 ] && pudp=3480; }; }   # (after the UDP port is known)
 [ "$(uname -s)" = Linux ] || die "Linux only"
 
 # ---- the terminal: the language, asking ----
@@ -272,6 +274,8 @@ wizard_platform() {
            ask_port port "$(T "TCP port (the web pages, signaling, the WS relay)" "TCP 端口（网页、信令、WS 中转）")" 443 ;;
     esac
     ask_port udp "$(T "UDP port (the UDP relay; never through the proxy)" "UDP 端口（UDP 中转；不经过代理）")" 3478
+    probe_port
+    ask_port pudp "$(T "Second UDP port (the NAT probe, with the UDP relay's: YCode measures the computers' NAT)" "第二个 UDP 端口（NAT 探测，和 UDP 中转的端口一起：YCode 测电脑的 NAT）")" "$pudp"
     lp=${lport:-$port}
     u=$(port_user "$lp"); [ -n "$u" ] && [ "$u" != ycode-platform ] && [ "$u" != docker-proxy ] && warn "$(T "TCP $lp is in use by $u now: stop it, or choose another port" "TCP $lp 正被 $u 占用：先停掉它，或换一个端口")"
     step "$(T "The platform" "平台信息")"
@@ -291,7 +295,7 @@ wizard_platform() {
     esac
     step "$(T "Check and install" "确认并安装")"
     out "  $(T "as:" "方式：") $([ $method = docker ] && printf 'Docker %s' "$(image_of platform)" || T "a Linux service" "Linux 服务")"
-    out "  $(T "address:" "地址：") https://${domain:-$public}$([ "$port" = 443 ] || printf ':%s' "$port")/  (UDP $udp)"
+    out "  $(T "address:" "地址：") https://${domain:-$public}$([ "$port" = 443 ] || printf ':%s' "$port")/  (UDP $udp, $pudp)"
     case $how in
         1) c="Let's Encrypt" ;;
         2) c=$(proxy_name)
@@ -477,10 +481,12 @@ if [ $update = 1 ]; then :; elif [ $method = docker ]; then
     : > "$ETC/$unit.docker.env"
     [ -n "$admin" ] && printf 'YCP_ADMIN=%s\n' "$admin" >> "$ETC/$unit.docker.env"
     [ -n "$domain" ] && printf 'YCP_DOMAIN=%s\n' "$domain" >> "$ETC/$unit.docker.env"
-    dopts="-v ycode-platform:/data -p $udp:3478/udp"; listen=":443 --udp :3478"
+    probe_port
+    # (the probe's port is the same inside: the platform tells it as it listens on it)
+    dopts="-v ycode-platform:/data -p $udp:3478/udp -p $pudp:$pudp/udp"; listen=":443 --udp :3478 --probe-udp :$pudp"
     if [ $proxy = 1 ]; then   # (the host's network: it listens on $bind itself, as the service does; a published port would
         # be translated into Docker's default network, which Docker keeps apart from a proxy's own network)
-        tls="--behind-proxy${trust:+ --trust-proxy $trust}"; dopts="-v ycode-platform:/data --network host"; listen="$bind:$lport --udp :$udp"
+        tls="--behind-proxy${trust:+ --trust-proxy $trust}"; dopts="-v ycode-platform:/data --network host"; listen="$bind:$lport --udp :$udp --probe-udp :$pudp"
     else
         dopts="$dopts -p $port:443"
         if [ -n "$domain" ]; then tls=""
@@ -563,7 +569,7 @@ write_nginx() {
     cat > "$conf" <<EOF
 # Made by ycode-platform's install.sh: HTTPS here, the platform on $ub:$lport behind it. WebSocket upgrades
 # (/sig signaling, /relay the WS relay, /node relay servers) go through, kept open; the client's address is told
-# (X-Forwarded-For: the platform believes it from $trust). UDP $udp goes to the platform directly, not here.
+# (X-Forwarded-For: the platform believes it from $trust). UDP $udp and $pudp go to the platform directly, not here.
 map \$http_upgrade \$ycode_connection_upgrade { default upgrade; '' close; }
 server {
     listen $port ssl;
@@ -609,7 +615,7 @@ proxy_steps() {   # what any reverse proxy in front must do (nginx written by us
     say "  3. $(T "the client's address in X-Forwarded-For (the platform believes it only from $trust)" "把客户端地址放进 X-Forwarded-For（平台只信任来自 $trust 的）")"
     say "  4. $(T "if it protects too (a WAF, bot checks, challenges, rate limits): let these paths through, they are YCode's and relay servers' encrypted WebSocket and API calls, not browsers, and cannot answer a challenge:" "如果它还带防护（WAF、人机验证、挑战、频率限制）：放行下面这些路径。它们是 YCode 和中转服务器的加密 WebSocket 和接口调用，不是浏览器，答不了验证：")"
     say "     /sig  /relay  /node  /.well-known/ycode-platform.json  /api/link/  /api/whoami  /install.sh  /install/  /healthz"
-    say "  5. $(T "UDP $udp to this machine directly: a reverse proxy does not carry it" "UDP $udp 直接到这台机器：反向代理不转 UDP")"
+    say "  5. $(T "UDP $udp and $pudp to this machine directly: a reverse proxy does not carry them" "UDP $udp 和 $pudp 直接到这台机器：反向代理不转 UDP")"
     say "  $(T "(examples for nginx and Caddy: docs/deploy.md, \"Behind a reverse proxy\")" "（nginx、Caddy 的配置示例见 docs/deploy.zh-CN.md 的“放在反向代理后面”）")"
 }
 proxy_check() {   # through the proxy, as YCode and a browser reach it: true when all is well
@@ -714,8 +720,9 @@ if [ ! -f "$DATA/keys.json" ]; then
     runuser -u "$USER_" -- "$BIN" init --data "$DATA" --public "$host" --port "$port" --udp-port "$udp" --name "$name" >/dev/null
 fi
 lp=${lport:-$port}
+probe_port
 umask 077
-printf 'YCP_ARGS=%s\n' "$tls --listen ${bind:+$bind}:$lp --udp :$udp${extra:+ $extra}" > "$ETC/$unit.env"
+printf 'YCP_ARGS=%s\n' "$tls --listen ${bind:+$bind}:$lp --udp :$udp --probe-udp :$pudp${extra:+ $extra}" > "$ETC/$unit.env"
 chown root:"$USER_" "$ETC/$unit.env" && chmod 640 "$ETC/$unit.env"
 unit_file "ycode-platform" "$BIN serve --data $DATA \$YCP_ARGS"
 systemctl daemon-reload
@@ -754,9 +761,9 @@ else
     say "  $(T "in YCode (the computer to reach):" "在 YCode 里（要被连接的电脑）：") $(T "Settings > Devices & remote > This computer as a host > the platform:" "设置 > 设备与远程 > 本机作为主机 > 平台：填") $addr"
 fi
 if [ $proxy = 1 ]; then
-    say "  $(T "listens on $bind:$lp (plain HTTP, for the proxy); open UDP $udp; keep a copy of the data (keys.json) somewhere offline" "监听 $bind:$lp（明文 HTTP，给代理）；开放 UDP $udp；把数据（keys.json）另存一份到离线的地方")"
+    say "  $(T "listens on $bind:$lp (plain HTTP, for the proxy); open UDP $udp and $pudp; keep a copy of the data (keys.json) somewhere offline" "监听 $bind:$lp（明文 HTTP，给代理）；开放 UDP $udp 和 $pudp；把数据（keys.json）另存一份到离线的地方")"
 else
-    say "  $(T "open TCP $port and UDP $udp; keep a copy of the data (keys.json) somewhere offline" "开放 TCP $port 和 UDP $udp；把数据（keys.json）另存一份到离线的地方")"
+    say "  $(T "open TCP $port, UDP $udp and $pudp; keep a copy of the data (keys.json) somewhere offline" "开放 TCP $port、UDP $udp 和 $pudp；把数据（keys.json）另存一份到离线的地方")"
 fi
 if [ $proxy = 1 ]; then
     hb=$bind; [ "$hb" = 0.0.0.0 ] && hb=127.0.0.1

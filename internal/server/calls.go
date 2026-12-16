@@ -511,10 +511,11 @@ func (s *Server) onNatReport(c *Conn, m *Msg) {
 	var d struct {
 		Nat json.RawMessage `json:"nat"`
 	}
-	if json.Unmarshal(m.Data, &d) == nil && len(d.Nat) > 0 {
+	if json.Unmarshal(m.Data, &d) == nil && len(d.Nat) > 0 && len(d.Nat) <= jsonMax {
 		_, udp := natOut(d.Nat)
+		ip, seen := s.pubSeen(c, d.Nat)
 		s.mu.Lock() // (read by the callers' goroutines)
-		c.nat, c.natUDP = d.Nat, udp
+		c.nat, c.natUDP, c.pubIP, c.pubSeen = d.Nat, udp, ip, seen
 		s.mu.Unlock()
 	}
 }

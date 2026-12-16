@@ -65,8 +65,12 @@ type Conn struct {
 	lid     []byte
 	signPub [32]byte // the account session's signing key (its certificate's)
 
-	nat    json.RawMessage // the last nat_report's nat
-	natUDP bool
+	nat     json.RawMessage // the last nat_report's nat
+	natUDP  bool
+	pubIP   string // its pub_ip, and whether its pub_proof proved this connection there (natprobe.go)
+	pubSeen bool
+	keysDay int64 // the UTC day its keys event went (natprobe.go keysPush), and its second in that hour
+	keysAt  int
 
 	pmu     sync.Mutex
 	pending map[string]func(*Msg) // our requests to it, by id (pmu)

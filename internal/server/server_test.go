@@ -469,3 +469,40 @@ func TestRemoteIPTrustProxy(t *testing.T) {
 		t.Errorf("no proxy trusted: %s", got)
 	}
 }
+
+// --behind-proxy: this machine's own addresses are proxies too (a WAF in host networking connects to Docker's
+// bridge address from the public IP, which --trust-proxy did not name: every client was the server)
+func TestBehindProxyOwnAddrs(t *testing.T) {
+	old := trustProxy
+	defer func() { trustProxy = old }()
+	newPlat(t, func(c *Config) { c.BehindProxy = true })
+	own := []string{"127.0.0.1"}
+	if as, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range as {
+			if n, ok := a.(*net.IPNet); ok && !n.IP.IsLoopback() {
+				own = append(own, n.IP.String())
+			}
+		}
+	}
+	for _, ip := range own {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = net.JoinHostPort(ip, "5000")
+		r.Header.Set("X-Forwarded-For", "203.0.113.7")
+		if got := remoteIP(r); got != "203.0.113.7" {
+			t.Errorf("from this machine's %s: %s", ip, got)
+		}
+	}
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "192.0.2.200:5000" // (TEST-NET-1: not this machine's)
+	r.Header.Set("X-Forwarded-For", "203.0.113.7")
+	if got := remoteIP(r); got != "192.0.2.200" {
+		t.Errorf("another machine believed: %s", got)
+	}
+	newPlat(t, nil) // without it: only --trust-proxy's
+	r = httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "127.0.0.1:5000"
+	r.Header.Set("X-Forwarded-For", "203.0.113.7")
+	if got := remoteIP(r); got != "127.0.0.1" {
+		t.Errorf("not behind a proxy, loopback believed: %s", got)
+	}
+}
