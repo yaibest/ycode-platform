@@ -15,7 +15,17 @@ Apache-2.0 (see `LICENSE`).
 
 ## Install (one line)
 
-On a Linux server with systemd, as root (a certificate of its own from Let's
+The full guide, the platform and relay servers, Docker, a reverse proxy, updates, backups and troubleshooting:
+[`docs/deploy.md`](docs/deploy.md) ([中文](docs/deploy.zh-CN.md)).
+
+Run with no options on a terminal, the script is a guided installer (English or 中文: what is installed here, then
+install the platform, a relay server, update or uninstall, each setting asked and checked, a summary to confirm):
+
+```sh
+curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/install.sh | sudo sh
+```
+
+Or without questions. On a Linux server with systemd, as root (a certificate of its own from Let's
 Encrypt, renewed by itself: the name must already point at this server, TCP 443
 open):
 
