@@ -41,7 +41,8 @@ const usage = `ycode-platform: the platform ycode's remote mode reaches hosts th
         give or take the web console (/admin)
 
 TLS: --cert FILE --key FILE, or --dev-tls (a self-signed certificate: libnpf does not
-verify TLS, security.md 7.1), or --no-tls (plain ws:// behind a TLS proxy).
+verify TLS, security.md 7.1), --behind-proxy (plain HTTP to a TLS-terminating proxy in front: a WAF,
+nginx; the URLs stay wss://), or --no-tls (plain ws:// everywhere).
 Policy: --share-needs-owner (default true), --relay-needs-owner (default false),
 --signup off|invite|open (the web sign-up at first start, default invite; then the console's setting).
 The web pages: the users' at /, the console at /admin (an account with --admin).
@@ -184,7 +185,8 @@ func serve(args []string) {
 	fs.StringVar(&cfg.CertFile, "cert", "", "TLS certificate (PEM)")
 	fs.StringVar(&cfg.KeyFile, "key", "", "TLS key (PEM)")
 	fs.BoolVar(&cfg.DevTLS, "dev-tls", env("YCP_DEV_TLS", "") == "1", "a self-signed TLS certificate (YCP_DEV_TLS=1)")
-	fs.BoolVar(&cfg.NoTLS, "no-tls", env("YCP_NO_TLS", "") == "1", "plain ws:// (behind a TLS-terminating proxy; YCP_NO_TLS=1)")
+	fs.BoolVar(&cfg.NoTLS, "no-tls", env("YCP_NO_TLS", "") == "1", "plain ws:// everywhere: listened and in the URLs (a test, or a proxy that passes TCP; YCP_NO_TLS=1)")
+	behind := fs.Bool("behind-proxy", env("YCP_BEHIND_PROXY", "") == "1", "behind a TLS-terminating proxy (a WAF, nginx): listens in plain HTTP, the URLs made at first start are wss:// on --port (YCP_BEHIND_PROXY=1)")
 	fs.IntVar(&cfg.Redirect, "redirect", 0, "tests, maintenance: tell every node logging in to move to this server id")
 	fs.BoolVar(&cfg.ShareNeedsOwner, "share-needs-owner", true, "share codes only for hosts with an owner account")
 	fs.BoolVar(&cfg.RelayNeedsOwner, "relay-needs-owner", false, "relays only to hosts with an owner account")
@@ -193,6 +195,7 @@ func serve(args []string) {
 	fs.StringVar(&cfg.ACMEEmail, "acme-email", env("YCP_ACME_EMAIL", ""), "the Let's Encrypt account's contact (optional)")
 	fs.StringVar(&cfg.Admin, "admin", env("YCP_ADMIN", ""), "with no account yet: make this administrator, its password logged once (YCP_ADMIN)")
 	fs.StringVar(&cfg.Image, "image", env("YCP_IMAGE", relayImage()), "the container image the console's relay command names")
+	fs.StringVar(&cfg.TrustProxy, "trust-proxy", env("YCP_TRUST_PROXY", ""), "the reverse proxies in front (a WAF, nginx): IPs or CIDRs, comma-separated; their X-Forwarded-For names the client (YCP_TRUST_PROXY)")
 	fs.IntVar(&cfg.LocalRelayCap, "relay-capacity", 1000, "sessions this server relays itself when relay nodes are there to choose from (0: only the nodes)")
 	initFlags(fs, &o)
 	fs.Parse(args)
@@ -200,6 +203,9 @@ func serve(args []string) {
 		die("serve needs --data")
 	}
 	o.noTLS = cfg.NoTLS
+	if *behind { // (the proxy has the certificate: clients still speak wss:// to it)
+		cfg.NoTLS, o.noTLS = true, false
+	}
 	if cfg.Domain != "" && o.public == "" {
 		o.public = cfg.Domain
 	}

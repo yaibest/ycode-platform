@@ -12,12 +12,14 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"log"
 	"math/big"
 	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,6 +41,9 @@ type Config struct {
 	Image     string // the container image the console's relay command names (install.go)
 	Admin     string // a first administrator made at start when there is no account (its password logged once)
 	Redirect  int    // tests and maintenance: send every login a redirect to this server id
+	// TrustProxy: the reverse proxies in front (a WAF, nginx), comma-separated IPs or CIDRs ("" none): a request from
+	// one of them is from the address its X-Forwarded-For names (the rightmost not a proxy itself), else X-Real-IP
+	TrustProxy string
 	// policy
 	ShareNeedsOwner bool   // share codes only for a node with an owner account (ycode: yes)
 	RelayNeedsOwner bool   // relays only when the callee has an owner account (off: everyone, one free tier)
@@ -80,6 +85,11 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Log == nil {
 		cfg.Log = log.Default()
 	}
+	tp, err := parseTrustProxy(cfg.TrustProxy)
+	if err != nil {
+		return nil, err
+	}
+	trustProxy = tp
 	k, err := LoadKeys(cfg.Data)
 	if err != nil {
 		return nil, err
@@ -209,10 +219,68 @@ func selfSigned() (tls.Certificate, error) {
 var upgrader = websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 4096,
 	CheckOrigin: func(*http.Request) bool { return true }}
 
+// trustProxy: Config.TrustProxy parsed (set by New, read only after)
+var trustProxy []*net.IPNet
+
+func parseTrustProxy(list string) ([]*net.IPNet, error) {
+	var out []*net.IPNet
+	for _, f := range strings.Split(list, ",") {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		if !strings.Contains(f, "/") {
+			if ip := net.ParseIP(f); ip != nil && ip.To4() != nil {
+				f += "/32"
+			} else {
+				f += "/128"
+			}
+		}
+		_, n, err := net.ParseCIDR(f)
+		if err != nil {
+			return nil, fmt.Errorf("--trust-proxy: %q is not an IP or a CIDR", f)
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
+func trusted(ip net.IP) bool {
+	for _, n := range trustProxy {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// remoteIP: the client's address; through a trusted proxy the one it says (X-Forwarded-For from the right: each
+// proxy appends who it heard from, so the first address that is not a proxy of ours is the client's; what a client
+// puts in the header itself is left of that and not believed), else its X-Real-IP
 func remoteIP(r *http.Request) string {
 	h, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		h = r.RemoteAddr
+	}
+	peer := net.ParseIP(h)
+	if len(trustProxy) == 0 || peer == nil || !trusted(peer) {
+		return h
+	}
+	var hops []string
+	for _, v := range r.Header.Values("X-Forwarded-For") {
+		hops = append(hops, strings.Split(v, ",")...)
+	}
+	for i := len(hops) - 1; i >= 0; i-- {
+		ip := net.ParseIP(strings.TrimSpace(hops[i]))
+		if ip == nil {
+			break
+		}
+		if !trusted(ip) {
+			return ip.String()
+		}
+	}
+	if ip := net.ParseIP(strings.TrimSpace(r.Header.Get("X-Real-IP"))); ip != nil {
+		return ip.String()
 	}
 	return h
 }

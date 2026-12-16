@@ -19,7 +19,9 @@ The full guide, the platform and relay servers, Docker, a reverse proxy, updates
 [`docs/deploy.md`](docs/deploy.md) ([中文](docs/deploy.zh-CN.md)).
 
 Run with no options on a terminal, the script is a guided installer (English or 中文: what is installed here, then
-install the platform, a relay server, update or uninstall, each setting asked and checked, a summary to confirm):
+install the platform or a relay server as a Linux service or a Docker container, update or uninstall; behind a WAF
+such as SafeLine, this machine's nginx (its site written) or another proxy, checked from outside; each setting asked
+and checked, a summary to confirm):
 
 ```sh
 curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/install.sh | sudo sh
@@ -38,7 +40,7 @@ key in the script, checked by `openssl`) and every file against `SHA256SUMS`,
 installs `/usr/local/bin/ycode-platform`, a system user, `/var/lib/ycode-platform`
 (0700) and the `ycode-platform` systemd unit, makes the keys, the first
 administrator (its password printed once) and prints the link for ycode. The
-same line again upgrades. Other ways: `--public HOST --no-tls` (a TLS proxy in
+same line again upgrades. Other ways: `--public HOST --behind-proxy` (a TLS proxy in
 front), `--public HOST --cert C.pem --key K.pem`, `--serve-args "..."` (more for
 `serve`), `--uninstall` (the data is kept).
 
@@ -52,7 +54,7 @@ docker logs ycode-platform        # the first administrator's password, once
 ```
 
 The settings come by the environment: `YCP_DOMAIN`, `YCP_PUBLIC`, `YCP_ADMIN`,
-`YCP_NO_TLS=1`, `YCP_DEV_TLS=1`, `YCP_ACME_EMAIL`; a relay server's `YCP_JOIN`,
+`YCP_BEHIND_PROXY=1`, `YCP_TRUST_PROXY`, `YCP_DEV_TLS=1`, `YCP_ACME_EMAIL`; a relay server's `YCP_JOIN`,
 `YCP_CONTROL`, `YCP_PUBLIC`, `YCP_REGION`.
 
 **Relay servers**: the console's "add relay server" gives two lines with the join
@@ -120,10 +122,12 @@ signed server list. So `--dev-tls` (a self-signed certificate made at start)
 is safe for ycode; `--cert FILE --key FILE` with a real certificate only makes the
 server look like an ordinary website. **The web pages need a real certificate**
 (browsers refuse a self-signed one): give `--domain NAME` (Let's Encrypt by
-ACME tls-alpn-01 on the same port, kept in `data/acme`), `--cert`/`--key`, or run `--no-tls`
-behind a proxy that has one (Caddy, nginx). `--no-tls` serves plain `ws://` for a
-TLS-terminating proxy in front (then `init --no-tls` so the list says `ws://`,
-or keep `wss://` in the list and let the proxy terminate it).
+ACME tls-alpn-01 on the same port, kept in `data/acme`), `--cert`/`--key`, or run
+`--behind-proxy` behind a proxy that has one (a WAF such as SafeLine, Caddy, nginx):
+it listens in plain HTTP and the server list keeps `wss://` on the public port, the
+proxy terminating TLS. `--trust-proxy IP,CIDR` then names the proxies whose
+`X-Forwarded-For` tells the client's address (without it every client is the
+proxy). `--no-tls` is plain `ws://` everywhere (a test).
 
 ### Commands
 

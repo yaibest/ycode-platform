@@ -12,6 +12,6 @@ services:
     environment:
       YCP_DOMAIN: plat.example.com      # a certificate of its own (Let's Encrypt): the name must point here
       YCP_ADMIN: you@example.com        # the first administrator (its password in the log, once)
-      # YCP_PUBLIC: plat.example.com    # instead of YCP_DOMAIN behind a TLS proxy, with YCP_NO_TLS: "1"
+      # YCP_PUBLIC: plat.example.com    # instead of YCP_DOMAIN behind a TLS proxy, with YCP_BEHIND_PROXY: "1"
 volumes:
   data:

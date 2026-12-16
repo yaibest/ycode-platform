@@ -9,6 +9,9 @@ A YCode platform is one program, `ycode-platform`. It does two jobs:
 - **A relay server** (`relay`): more relays on other machines, in other regions. It joins a platform with a token
   from the console. It keeps no data: the platform tells it what to relay.
 
+Each can run as a **Linux service** (systemd; the program in `/usr/local/bin`) or as a **Docker container** (the
+images on GHCR). The installer does either.
+
 Sessions are end-to-end encrypted between the two YCode computers (Noise). A relay only forwards bytes it cannot
 read, whatever its certificate.
 
@@ -16,9 +19,9 @@ read, whatever its certificate.
 
 | | The platform | A relay server |
 |---|---|---|
-| System | Linux with systemd (amd64 or arm64), or Docker | the same |
-| Ports | TCP 443 (web, signaling, the WS relay), UDP 3478 (the UDP relay) | TCP 443, UDP 3478 |
-| A name | a domain pointing at it (for a Let's Encrypt certificate), or a reverse proxy, or your own certificate; an IP and a self-signed certificate for a test | an IP or a name, no certificate needed |
+| System | Linux (amd64 or arm64) with systemd, or with Docker (the installer can install Docker) | the same |
+| Ports | TCP 443 (web, signaling, the WS relay), UDP 3478 (the UDP relay) | TCP 443, UDP 3478 (any others will do) |
+| A name | a domain pointing at it (for a Let's Encrypt certificate), or a WAF or reverse proxy in front, or your own certificate; an IP and a self-signed certificate for a test | an IP or a name, no certificate needed |
 
 Open the ports in the firewall and in your cloud provider's security group:
 
@@ -40,45 +43,54 @@ curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/in
 With no options on a terminal, it is a wizard:
 
 1. **The language**: English or 中文 (guessed from `LANG`; `--lang zh|en` sets it).
-2. **What is on this machine**: the platform and the relay server, installed or not, their version, running or
-   stopped.
+2. **What is on this machine**: the platform and the relay server, each not installed, a service, or a container;
+   the version or image; running or stopped.
 3. **What to do**: install the platform, install a relay server, update, or uninstall.
-4. **The settings, one step at a time.** Each answer is checked as it is typed: host names, ports, files, the
-   token. It warns when a port is taken by another program.
-5. **A summary to confirm.** Nothing changes before you say yes.
+4. **How to install it**: a Linux service or a Docker container. Without systemd only Docker is offered. Without
+   Docker it offers to install Docker (the official script, `get.docker.com`) once you confirm.
+5. **The settings, one step at a time.** Each answer is checked as it is typed: host names, ports, files, the
+   token, IP addresses. It warns when a port is taken by another program.
+6. **A summary to confirm.** Nothing changes before you say yes.
 
 The answers are read from the terminal (`/dev/tty`), so `curl | sh` works. With options, nothing is asked (see
 [Without questions](#without-questions)). `--interactive` asks even with options given.
 
-The installer checks every download: `SHA256SUMS` is signed with the release key (Ed25519, checked by `openssl`),
-and each file must match it. It installs:
+The installer checks every download of the program: `SHA256SUMS` is signed with the release key (Ed25519, checked
+by `openssl`), and each file must match it. Containers use the images of the same release
+(`ghcr.io/yaibest/ycode-platform:X.Y.Z`, `ghcr.io/yaibest/ycode-relay:X.Y.Z`).
 
-| What | Where |
-|---|---|
-| the program | `/usr/local/bin/ycode-platform` |
-| the data (keys, accounts, call records) | `/var/lib/ycode-platform`, 0700, owned by the system user `ycode-platform` |
-| the settings | `/etc/ycode-platform/ycode-platform.env` and `ycode-relay.env` (0640: the relay's token is in it) |
-| the services | systemd units `ycode-platform` and `ycode-relay` |
+What it installs:
+
+| | As a service | As a container |
+|---|---|---|
+| the program | `/usr/local/bin/ycode-platform` | the image |
+| the data (keys, accounts, call records) | `/var/lib/ycode-platform`, 0700, the system user `ycode-platform` | the Docker volume `ycode-platform` (a relay server keeps none) |
+| the settings | `/etc/ycode-platform/ycode-platform.env`, `ycode-relay.env` (0640: a relay's token is in it) | `/etc/ycode-platform/ycode-platform.docker.env`, `ycode-relay.docker.env` (0600) |
+| how it runs | systemd units `ycode-platform`, `ycode-relay` | containers `ycode-platform`, `ycode-relay` (restart unless stopped), made by `/etc/ycode-platform/<name>-docker.sh` |
 
 ### Installing the platform
 
 The wizard asks:
 
-1. **How it is reached.**
+1. **A service or a container.**
+2. **How it is reached.**
    - *My domain, a certificate from Let's Encrypt*: the domain must already point at this server, and TCP 443 must
      be reachable from the internet (Let's Encrypt checks on that port: `tls-alpn-01`, no port 80 needed). The
      certificate renews itself.
-   - *Behind my reverse proxy*: the proxy gives HTTPS, and the platform listens on a local port (8080 by default)
-     in plain HTTP. See [Behind a reverse proxy](#behind-a-reverse-proxy).
+   - *Behind my WAF or reverse proxy*: the WAF or proxy has the certificate and gives HTTPS; the platform listens
+     in plain HTTP on a local port (8080 by default). Then: *SafeLine* (or another WAF with a console), *nginx on
+     this machine* (the installer writes and checks its site), or *another proxy*. See
+     [Behind a WAF or reverse proxy](#behind-a-waf-or-reverse-proxy).
    - *My own certificate files*: a PEM certificate (the full chain) and its key. They are copied into the data
-     folder.
+     folder (a container: `/etc/ycode-platform/tls`, mounted read-only).
    - *A test: a self-signed certificate*: an IP address is enough. Browsers warn; YCode takes it by the platform's
      link (printed at the end).
-2. **The address and the ports**: TCP 443 and UDP 3478 by default.
-3. **The platform's name** (shown in YCode) and **the first administrator's email**. Its password is printed once,
+3. **The address and the ports**: TCP 443 and UDP 3478 by default. Behind a proxy: the public name and HTTPS port,
+   the local port, and whether the proxy is on this machine.
+4. **The platform's name** (shown in YCode) and **the first administrator's email**. Its password is printed once,
    at the end. When the machine already has a platform, its keys and accounts are kept and no administrator is
    made.
-4. **Who may sign up** on the web pages: by invitation (the default), open, or off. The console can change it
+5. **Who may sign up** on the web pages: by invitation (the default), open, or off. The console can change it
    later.
 
 At the end it prints the web address, the administrator's password, and what to enter in YCode. On the computer
@@ -88,8 +100,8 @@ using it. With a self-signed certificate the installer prints the platform's lin
 the host makes a share code or a pairing link on the same page. A device connects with it: **Connect to remote… ›
 Platform**.
 
-**Keep a copy of `/var/lib/ycode-platform/keys.json` somewhere offline.** It is the platform's identity: with a new
-one, every computer and device has to import the platform again.
+**Keep a copy of the data somewhere offline**, `keys.json` above all ([Backups](#backups)). It is the platform's
+identity: with a new one, every computer and device has to import the platform again.
 
 ### Installing a relay server
 
@@ -97,7 +109,7 @@ First, in the platform's console: **Relay servers › Add**. Give it a name, a r
 `us-west`), and the plans whose sessions may use it. The console shows the join token once, inside two lines: one
 for Linux, one for Docker.
 
-Then, on the relay server, either paste the console's Linux line as it is:
+Then, on the relay server, either paste one of the console's lines as it is:
 
 ```sh
 curl -fsSL https://plat.example.com/install.sh | sudo sh -s -- relay --token ID.SECRET --region hk
@@ -105,21 +117,25 @@ curl -fsSL https://plat.example.com/install.sh | sudo sh -s -- relay --token ID.
 
 or run the wizard and choose **Install a relay server**. It asks:
 
-1. **The platform**: its address, or paste the console's whole line (the token and the region are taken from it).
-   It checks that the platform answers.
-2. **The join token**, if it was not in the line. It is not shown as you type, and it goes into
-   `/etc/ycode-platform/ycode-relay.env`, never onto a command line.
-3. **This server's public IP or name**, as devices reach it. The platform says what IP it sees, and that is the
+1. **A service or a container.**
+2. **The platform**: its address, or paste either of the console's lines whole (the token, the region and the
+   platform's address are taken from it). It checks that the platform answers.
+3. **The join token**, if it was not in the line. It is not shown as you type, and it goes into the settings file,
+   never onto a command line.
+4. **This server's public IP or name**, as devices reach it. The platform says what IP it sees, and that is the
    suggestion.
-4. **The region** and **the ports**.
+5. **The region** and **the ports**.
 
 It waits for the relay to join the platform and says so. In the console, the relay server is then online, with
 its load. A call's relays go to a relay server of the billed account's plan: the one the account chose (**Settings ›
 Devices & remote › Relay nodes** in YCode), else the nearest by what the called computer measured (YCode hosts probe
 the relay servers every 10 minutes), then the one with the most room.
 
+A relay server connects to the platform's `/node` over WebSocket, so it works when the platform is behind a WAF
+too. Its own ports (TCP 443, UDP 3478) are reached by devices directly: don't put a relay server behind a WAF.
+
 "Install command again" in the console makes a new token. The old one stops working at once, and a connected relay
-server is let go. Run the new line on that machine; it installs over the old service.
+server is let go. Run the new line on that machine; it installs over the old one.
 
 ### Without questions
 
@@ -128,20 +144,123 @@ The same script takes options. Nothing is asked when options are given (CI, Ansi
 ```sh
 # the platform, a certificate from Let's Encrypt
 ... | sudo sh -s -- --domain plat.example.com --admin you@example.com [--name "My platform"]
-# behind a TLS proxy: the public name and port, the local port
-... | sudo sh -s -- --public plat.example.com --no-tls --port 443 --listen-port 8080 --admin you@example.com
+# behind a WAF or proxy on this machine: plain HTTP on 127.0.0.1:8080, the proxy's X-Forwarded-For believed
+... | sudo sh -s -- --public plat.example.com --behind-proxy --admin you@example.com
+#   the proxy on another machine: --bind 0.0.0.0 --trust-proxy 10.0.0.5        another local port: --listen-port 9000
+#   this machine's nginx too: --nginx --cert fullchain.pem --key privkey.pem   (nginx's certificate)
 # your own certificate
 ... | sudo sh -s -- --public plat.example.com --cert fullchain.pem --key privkey.pem --admin you@example.com
 # more options for `serve`
 ... | sudo sh -s -- --domain plat.example.com --serve-args "--signup open --relay-capacity 0"
 # a relay server
 ... | sudo sh -s -- relay --token ID.SECRET --control wss://plat.example.com/node [--public 203.0.113.7] [--region hk]
-# update what is installed (the platform, a relay server, or both), or remove one
+# as a container instead of a service: add --docker (Docker must be installed)
+... | sudo sh -s -- --docker --domain plat.example.com --admin you@example.com
+# update what is installed (the platform, a relay server, or both; services and containers), or remove one
 ... | sudo sh -s -- --update
 ... | sudo sh -s -- --uninstall            # the platform;  relay --uninstall: the relay server
 ```
 
-`--port` and `--udp-port` are the public ports. `--help` lists them all.
+`--port` and `--udp-port` are the public ports. `--image-tag` and `--image-repo` pick other images. `--help` lists
+all the options.
+
+## Behind a WAF or reverse proxy
+
+The WAF or proxy gives HTTPS on 443 and forwards everything to the platform's local port in plain HTTP, WebSocket
+upgrades included: `/sig` (signaling), `/relay` (the WS relay), `/node` (relay servers). UDP 3478 goes to the
+platform directly, never through the proxy.
+
+What the platform does behind one (`serve --behind-proxy`):
+
+- It listens in plain HTTP, and the URLs it gives YCode stay `wss://` on the public port.
+- It believes `X-Forwarded-For` only from the proxies named by `--trust-proxy` (`YCP_TRUST_PROXY`). From those, the
+  client is the rightmost address that is not a proxy of yours. Anything a client writes into the header itself is
+  further left and ignored. Without a trusted proxy every client would look like the proxy: limits per IP would
+  count everyone together, and relay servers could not tell their address.
+- The installer's defaults: listen on `127.0.0.1:8080` and trust `127.0.0.1` when the proxy is on this machine
+  (plus Docker's bridge networks `172.16.0.0/12` for a container, since connections reach it through Docker);
+  `--bind 0.0.0.0 --trust-proxy <its IP>` when it is elsewhere. Then firewall the local port so only the proxy
+  reaches it.
+
+**After installing, the wizard checks it from outside**, the way YCode and a browser reach it: the web page, the
+config YCode fetches, a WebSocket upgrade on `/sig` (it must answer `101`), and whether the client's address comes
+through. With SafeLine or another proxy it waits until you have set it up (Enter to check, `s` to skip). With
+nginx it checks at once.
+
+### SafeLine (雷池) or another WAF
+
+The installer prints these steps with your addresses filled in:
+
+1. **Add a protected site** (SafeLine: 防护应用 › 添加应用): your domain, port 443, HTTPS with its certificate.
+2. **Upstream** (上游服务器): `http://127.0.0.1:8080` (the platform on this machine), or this machine's address.
+3. **Let YCode's paths through.** Add an allow rule (whitelist) for these paths, with no bot checks, challenges,
+   dynamic protection or rate limits. They are YCode's and relay servers' encrypted WebSocket and API calls. They
+   are not browsers, so they cannot answer a challenge:
+   `/sig`, `/relay`, `/node`, `/.well-known/ycode-platform.json`, `/api/link/`, `/api/whoami`, `/install.sh`,
+   `/install/`, `/healthz`. The web pages (`/`, `/app`, `/admin` and the rest of `/api/`) can keep their
+   protection.
+4. **WebSocket on**, the idle timeout long (an hour); the client's address passed in `X-Forwarded-For` (the
+   installer's check shows whether it comes through).
+5. **UDP 3478** to this machine directly (a WAF does not carry UDP).
+
+SafeLine on the same machine reaches the platform at `127.0.0.1:8080`, as a service or as a container.
+
+### nginx on this machine
+
+Choose *nginx on this machine* in the wizard (or add `--nginx --cert C --key K`). The installer:
+
+1. writes `/etc/nginx/conf.d/ycode-platform.conf` (or `sites-available` plus a link), backing up a file already
+   there;
+2. checks it with `nginx -t`. If nginx refuses it, the file is set aside as `.failed` and nothing else in nginx
+   changes;
+3. reloads nginx and runs the check.
+
+The site it writes:
+
+```nginx
+map $http_upgrade $ycode_connection_upgrade { default upgrade; '' close; }
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name plat.example.com;
+    ssl_certificate     /etc/letsencrypt/live/plat.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/plat.example.com/privkey.pem;
+    client_max_body_size 8m;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $ycode_connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+    }
+}
+```
+
+### Caddy and others
+
+Caddy (it passes WebSocket and sets `X-Forwarded-For` by itself):
+
+```
+plat.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+Any other proxy or load balancer needs the same four things:
+
+- HTTPS with a certificate, forwarding everything;
+- WebSocket upgrades passed and kept open;
+- `X-Forwarded-For` set;
+- no challenges on YCode's paths.
+
+Behind Cloudflare, trust Cloudflare's address ranges with `--trust-proxy` (or put a proxy of yours in between), and
+keep UDP 3478 on an address that Cloudflare does not proxy.
 
 ## With Docker
 
@@ -152,7 +271,8 @@ The images are on GHCR, for linux/amd64 and linux/arm64:
 
 Tags: `X.Y.Z`, `X.Y` and `latest` for releases; `main` for the newest build of the main branch.
 
-The platform:
+The installer makes the containers for you (choose *Docker container*, or `--docker`). To run them by hand, the
+platform:
 
 ```sh
 docker run -d --name ycode-platform --restart unless-stopped -v ycode-platform:/data \
@@ -161,14 +281,24 @@ docker run -d --name ycode-platform --restart unless-stopped -v ycode-platform:/
 docker logs ycode-platform        # the first administrator's password, once
 ```
 
-`compose.yaml` in the repository is the same. The settings come from the environment:
+Behind a proxy on this machine:
+
+```sh
+docker run -d --name ycode-platform --restart unless-stopped -v ycode-platform:/data \
+    -p 127.0.0.1:8080:443 -p 3478:3478/udp -e YCP_PUBLIC=plat.example.com -e YCP_BEHIND_PROXY=1 \
+    -e YCP_TRUST_PROXY=127.0.0.1,172.16.0.0/12 -e YCP_ADMIN=you@example.com ghcr.io/yaibest/ycode-platform:latest
+```
+
+`compose.yaml` in the repository is the first one. The settings come from the environment:
 
 | Variable | Meaning |
 |---|---|
 | `YCP_DOMAIN` | a certificate from Let's Encrypt for this name |
 | `YCP_PUBLIC` | the public name or IP, when not `YCP_DOMAIN` |
-| `YCP_NO_TLS=1` | plain HTTP behind a TLS proxy |
+| `YCP_BEHIND_PROXY=1` | behind a TLS-terminating WAF or proxy: plain HTTP, the URLs stay `wss://` |
+| `YCP_TRUST_PROXY` | the proxies whose `X-Forwarded-For` names the client (IPs or CIDRs, comma-separated) |
 | `YCP_DEV_TLS=1` | a self-signed certificate (a test) |
+| `YCP_NO_TLS=1` | plain `ws://` everywhere (a test) |
 | `YCP_ADMIN` | the first administrator (with no account yet) |
 | `YCP_ACME_EMAIL` | the Let's Encrypt account's contact |
 | `YCP_IMAGE` | the relay image the console's Docker line names (by default the relay image of the platform's own version) |
@@ -181,71 +311,27 @@ docker run -d --name ycode-relay --restart unless-stopped -p 443:443 -p 3478:347
     ghcr.io/yaibest/ycode-relay:latest relay --dev-tls
 ```
 
-Updating:
-
-```sh
-docker pull ghcr.io/yaibest/ycode-platform:latest && docker rm -f ycode-platform && docker run ...   # the same line
-docker compose pull && docker compose up -d                                                         # with compose
-```
-
-The data is in the volume, so it is kept.
-
-## Behind a reverse proxy
-
-The proxy gives HTTPS on 443 and forwards everything to the platform's local port, WebSocket upgrades included
-(`/sig`: signaling, `/relay`: the WS relay, `/node`: relay servers). The connections are long-lived, so don't time
-them out after a minute. UDP 3478 goes straight to the platform, not through the proxy.
-
-Install with *Behind my reverse proxy* in the wizard, or `--public plat.example.com --no-tls --port 443
---listen-port 8080`.
-
-Caddy:
-
-```
-plat.example.com {
-    reverse_proxy 127.0.0.1:8080
-}
-```
-
-nginx:
-
-```nginx
-map $http_upgrade $connection_upgrade { default upgrade; '' close; }
-server {
-    listen 443 ssl;
-    server_name plat.example.com;
-    ssl_certificate     /etc/letsencrypt/live/plat.example.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/plat.example.com/privkey.pem;
-    location / {
-        proxy_pass http://127.0.0.1:8080;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $connection_upgrade;
-        proxy_set_header Host $host;
-        proxy_buffering off;
-        proxy_read_timeout 1h;
-        proxy_send_timeout 1h;
-    }
-}
-```
-
-Behind a proxy the platform sees the proxy's address, not the clients'. Limits per IP then count everyone together,
-and a relay server installed against it cannot tell its own public IP: give it `--public`.
-
 ## Updating
 
 - **The wizard**: run the install line again and choose **Update**.
 - **Without questions**: `... | sudo sh -s -- --update`.
 
-Either way the program is replaced (checked like an install) and the installed services are restarted on it. Their
-settings and the data stay as they were. Running the original install line again also upgrades, but it sets the
-settings again from its options.
+Either way, everything installed on the machine moves to this release, and the settings and data stay as they
+were:
+
+- a service: the program is replaced (checked like an install) and the service restarted;
+- a container: it is made again on this release's image.
+
+Running the original install line again also upgrades, but it sets the settings again from its options.
+
+Containers you made by hand: `docker pull` the new image, `docker rm -f` the container and run the same line again;
+with compose, `docker compose pull && docker compose up -d`. The data is in the volume, so it is kept.
 
 Update the platform first, then its relay servers.
 
 ## Backups
 
-Everything is in `/var/lib/ycode-platform` (`/data` in the container):
+Everything is in `/var/lib/ycode-platform` (a container: the volume `ycode-platform`, `/data` inside):
 
 | File | What | Lost? |
 |---|---|---|
@@ -255,25 +341,34 @@ Everything is in `/var/lib/ycode-platform` (`/data` in the container):
 | `acme/` | the Let's Encrypt certificate | made again on its own |
 
 ```sh
-tar czf ycode-platform-$(date +%F).tgz -C /var/lib ycode-platform
+tar czf ycode-platform-$(date +%F).tgz -C /var/lib ycode-platform                                   # a service
+docker run --rm -v ycode-platform:/data -v "$PWD":/b alpine tar czf /b/ycode-platform-$(date +%F).tgz -C /data .   # a container
 ```
 
-To restore: install the platform with the same address, stop it (`systemctl stop ycode-platform`), put the folder
-back (owned by `ycode-platform`, 0700), and start it again.
+To restore: install the platform with the same address, stop it (`systemctl stop ycode-platform`, or
+`docker stop ycode-platform`), put the files back (a service: owned by `ycode-platform`, 0700), and start it again.
 
 ## Uninstalling
 
 Run the wizard and choose **Uninstall**, or use `--uninstall` (the platform) or `relay --uninstall` (a relay
-server). The service and its settings file are removed. The program is removed too once neither service is left.
-The data in `/var/lib/ycode-platform` is kept: delete it yourself if you mean to.
+server).
+
+- **A service**: the unit and its settings file are removed. The program is removed too once neither service is
+  left.
+- **A container**: the container and its script and settings are removed.
+
+The data stays: delete `/var/lib/ycode-platform` or the volume yourself (`docker volume rm ycode-platform`) if you
+mean to.
 
 ## When something is wrong
 
 | What you see | Look at |
 |---|---|
-| the service does not start | `systemctl status ycode-platform`, `journalctl -u ycode-platform -n 100` |
-| is it up? | `curl -k https://127.0.0.1/healthz` (with a domain: `curl https://plat.example.com/healthz`) |
+| the service does not start | `systemctl status ycode-platform`, `journalctl -u ycode-platform -n 100` (a container: `docker logs ycode-platform`) |
+| is it up? | `curl -k https://127.0.0.1/healthz`; behind a proxy `curl http://127.0.0.1:8080/healthz`, then `curl https://plat.example.com/healthz` |
 | Let's Encrypt fails | the domain points here (`dig +short plat.example.com`); TCP 443 is reachable from outside; the log says why |
-| a relay server does not join | `journalctl -u ycode-relay \| grep -i join`; the token is the newest one (a new one voids the old); `--control` is the platform's address with `/node`; the clocks are right |
+| behind a WAF: YCode cannot connect | the WebSocket check: `curl -i -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' https://plat.example.com/sig` must answer `101`; a challenge page or `403` means the WAF blocks YCode's paths (allow them) |
+| the platform sees the proxy's address | `curl https://plat.example.com/api/whoami` shows the proxy: it must set `X-Forwarded-For`, and `--trust-proxy` must name its address (a container: Docker's bridge too) |
+| a relay server does not join | its log (`journalctl -u ycode-relay`, `docker logs ycode-relay`): the token is the newest one (a new one voids the old); `--control` is the platform's address with `/node`; the clocks are right |
 | sessions are on the WS relay, not UDP | UDP 3478 is blocked somewhere (the firewall, the security group, the client's network); YCode's status bar card says why |
 | YCode says the platform changed | the address now gives another platform (another `keys.json`): it was reinstalled without the backup, or it is not your server |

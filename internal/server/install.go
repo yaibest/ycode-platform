@@ -66,7 +66,11 @@ func installRoutes(s *Server, mux *http.ServeMux) {
 	mux.HandleFunc("GET /install.sh", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
-		io.WriteString(w, strings.Replace(deploy.InstallScript, "PLATFORM_BASE=''", "PLATFORM_BASE='"+s.publicBase()+"'", 1))
+		sh := strings.Replace(deploy.InstallScript, "PLATFORM_BASE=''", "PLATFORM_BASE='"+s.publicBase()+"'", 1)
+		if img := s.cfg.Image; strings.Contains(img, "/") && !strings.ContainsAny(img, "'\\ \n") { // (its relay image: a relay installed as a container takes it)
+			sh = strings.Replace(sh, "RELAY_IMAGE=''", "RELAY_IMAGE='"+img+"'", 1)
+		}
+		io.WriteString(w, sh)
 	})
 	mux.HandleFunc("GET /install/SHA256SUMS", func(w http.ResponseWriter, r *http.Request) {
 		_, name, sum := ownBinary()

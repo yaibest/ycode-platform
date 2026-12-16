@@ -5,6 +5,8 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 	"time"
@@ -421,5 +423,49 @@ func TestEnrollRate(t *testing.T) {
 		if (i < 5) != (r.Status == "ok") || (i == 5 && (r.Error != "rate_limited" || r.Message != "rate")) {
 			t.Fatalf("enrolment %d: %+v", i, r)
 		}
+	}
+}
+
+// behind a trusted proxy the client is the address its X-Forwarded-For names (from the right), else X-Real-IP;
+// from anyone else the headers are not believed
+func TestRemoteIPTrustProxy(t *testing.T) {
+	tp, err := parseTrustProxy("127.0.0.1, 172.16.0.0/12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := trustProxy
+	trustProxy = tp
+	defer func() { trustProxy = old }()
+	req := func(remote string, h map[string]string) *http.Request {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = remote
+		for k, v := range h {
+			r.Header.Set(k, v)
+		}
+		return r
+	}
+	cases := []struct {
+		remote string
+		h      map[string]string
+		want   string
+	}{
+		{"127.0.0.1:5000", map[string]string{"X-Forwarded-For": "203.0.113.7"}, "203.0.113.7"},
+		{"127.0.0.1:5000", map[string]string{"X-Forwarded-For": "6.6.6.6, 203.0.113.7, 172.17.0.1"}, "203.0.113.7"}, // (the client's own claim on the left)
+		{"127.0.0.1:5000", map[string]string{"X-Real-IP": "198.51.100.2"}, "198.51.100.2"},
+		{"127.0.0.1:5000", nil, "127.0.0.1"},
+		{"203.0.113.9:5000", map[string]string{"X-Forwarded-For": "1.2.3.4"}, "203.0.113.9"}, // (not a proxy of ours)
+		{"172.18.0.1:5000", map[string]string{"X-Forwarded-For": "2001:db8::1"}, "2001:db8::1"},
+	}
+	for _, c := range cases {
+		if got := remoteIP(req(c.remote, c.h)); got != c.want {
+			t.Errorf("%s %v: %s, want %s", c.remote, c.h, got, c.want)
+		}
+	}
+	if _, err := parseTrustProxy("nonsense"); err == nil {
+		t.Error("nonsense accepted")
+	}
+	trustProxy = nil
+	if got := remoteIP(req("127.0.0.1:5000", map[string]string{"X-Forwarded-For": "203.0.113.7"})); got != "127.0.0.1" {
+		t.Errorf("no proxy trusted: %s", got)
 	}
 }
