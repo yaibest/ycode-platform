@@ -226,10 +226,6 @@ func (s *Server) onLogin(c *Conn, m *Msg) {
 	if s.keys.ListSerial > d.SlSerial {
 		w["server_list"] = s.keys.ServerList
 	}
-	if s.relay.nat != nil {
-		s.keysInto(c.ticketID(), w)
-		s.keysAtLogin(c, time.Now())
-	}
 	// in the routing table; the identity's connection before is replaced
 	s.mu.Lock()
 	var old *Conn
@@ -242,6 +238,10 @@ func (s *Server) onLogin(c *Conn, m *Msg) {
 	}
 	c.loggedIn = true
 	s.mu.Unlock()
+	if s.relay.nat != nil { // (after the routing table: a change of E3 from now on finds c; probee3.go)
+		s.keysInto(c, c.ticketID(), w)
+		s.keysAtLogin(c, time.Now())
+	}
 	if old != nil && old != c {
 		old.event("replaced", nil)
 		old.closeLater(replacedClose, "replaced")

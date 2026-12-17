@@ -184,11 +184,24 @@ o.overrides = "remote_admin = off\n";
    and plans every round (nat-traversal.md 7.1, 8 and 9): S1, S0, S2, S3, S4
    and S2B, with each side's numbers in `punch_start` as libnpf's executors
    read them (README "Hole punching"); brute force (S3, S4) can be turned off
-   for the platform or an account. The NAT probe has no E3 yet (E1 on the UDP
-   relay's port, E2 on `--probe-udp`), so a node's mapping is `APDM` or
-   `UNKNOWN` (planned as hard): S3 / S4 / S2B where the table has them, the
-   relay where two hard sides measured APDF; a node on a public IP or with a
-   router mapping (`open`, `mapped`) and the same-public-IP case go direct.
+   for the platform or an account. The NAT probe: E1 on the UDP relay's
+   port, E2 on `--probe-udp`, E3 the UDP relay port of an online relay server
+   on another public IP (ycode plan 16 step 2, PN2: nodes spread over such
+   relay servers by number, a `probe` event within 30 s when that set
+   changes). With no such relay server there are only E1 and E2 and a node's
+   mapping is `APDM` or `UNKNOWN` (planned as hard): S3 / S4 / S2B where the
+   table has them, the relay where two hard sides measured APDF; a node on a
+   public IP or with a router mapping (`open`, `mapped`) and the
+   same-public-IP case go direct.
+   **What a relay server gets**: over its sealed control connection, only the
+   day keys (today's and tomorrow's `probe_key`, at connect and after each UTC
+   midnight); never `probe_master` or `ticket_secret`. So as E3 it checks the
+   envelope (the day key), `ts_ms` (60 s), the length (96–200), 200 a second
+   per source IP, answers no longer than the request, takes any ticket bytes
+   (it cannot check them) and gives no address proof (libnpf keeps only E1's:
+   `natprobe.c` takes `has_proof` from the first endpoint's answer). It also
+   answers `BOUNCE_REQ` (E3's filtering test). A compromised relay server can
+   answer probes, not sign tickets or vouch for a seen IP.
    E1 shares the UDP
    relay's address: an
    unpatched libnpf 0.9.28 hands every datagram from a probe endpoint's

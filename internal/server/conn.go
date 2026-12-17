@@ -73,6 +73,11 @@ type Conn struct {
 	pubSeen bool
 	keysDay int64 // the UTC day its keys event went (natprobe.go keysPush), and its second in that hour
 	keysAt  int
+	// the probe endpoints it was last given (welcome, keys, probe; " "-joined) and a probe push waiting for it
+	// (probee3.go), s.e3mu
+	probeSent  string
+	probeSet   bool
+	probeTimer *time.Timer
 
 	pmu     sync.Mutex
 	pending map[string]func(*Msg) // our requests to it, by id (pmu)
@@ -471,6 +476,7 @@ func (s *Server) gone(c *Conn) {
 		}
 	}
 	s.mu.Unlock()
+	s.probeGone(c)
 	if c.loggedIn && c.role == "node" {
 		s.store.Do(func(st *State) bool {
 			if r := st.Nodes[strconv.FormatUint(c.number, 10)]; r != nil {

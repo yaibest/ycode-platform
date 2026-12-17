@@ -5,8 +5,10 @@
 #   lab.sh BIN_DIR OUT_DIR case...
 #
 # The network: the machine's own namespace is "the internet": a bridge br-nl with 203.0.113.1 (the platform: its
-# signaling on 8443, the UDP relay and E1 on 3478, E2 on 3479) and 203.0.113.2 (E3 on 3480: a second public IP, so
-# the nodes tell EIM from ADM and EIF from ADF). Each case makes two homes: a router namespace (ra, rb) with a public
+# signaling on 8443, the UDP relay and E1 on 3478, E2 on 3479) and 203.0.113.2 (E3: a second public IP, so the nodes
+# tell EIM from ADM and EIF from ADF). E3 per case: "flag" the platform's TESTS ONLY --test-probe-e3 on
+# 203.0.113.2:3480; "relay" a real relay server (`ycode-platform relay`) on 203.0.113.2 joined to the platform, its UDP
+# relay port 3478 being E3 (it answers the probes with the day keys the platform sent it; no secrets there). Each case makes two homes: a router namespace (ra, rb) with a public
 # address on the bridge (203.0.113.10, .20) doing NAT, and a home namespace behind it (ha 10.0.1.2, hb 10.0.2.2) with
 # a libnpf node (natnode): the device in ha calls the host in hb. The routers' NAT, per case:
 #   eim          Linux's MASQUERADE (endpoint-independent, the port kept, APDF: conntrack)
@@ -38,23 +40,56 @@ cfg=$("$BIN/ycode-platform" config --data "$D/platform")
 field() { printf '%s' "$cfg" | python3 -c 'import json,sys; c=json.load(sys.stdin); v=c[sys.argv[1]]; print(v[0] if isinstance(v,list) else v)' "$1"; }
 export E2E_ROOT=$(field roots) E2E_LIST=$(field serverlist) E2E_MODEL_CRED=$(field model_cred)
 
-plat_start() {   # plat_start <brute_off 0|1>
-    python3 - "$D/platform/state.json" "$1" <<'PY'
-import json, os, sys
-p = sys.argv[1]
+plat_start() {   # plat_start <brute_off 0|1> <E3: flag|relay>
+    # (relay: a relay server's record with a join token, as the console's "add" makes it: the token's SHA-256 and the
+    # key from its secret, relaynode.go newNodeToken)
+    python3 - "$D/platform/state.json" "$1" "$2" "$D/relay.token" <<'PY'
+import base64, hashlib, hmac, json, os, sys
+p, brute, e3, tokf = sys.argv[1:]
 s = json.load(open(p)) if os.path.exists(p) else {}
-s.setdefault("settings", {})["brute_off"] = sys.argv[2] == "1"
+s.setdefault("settings", {})["brute_off"] = brute == "1"
 s.setdefault("plans", {})["0"] = {"level": 0, "name": "natlab", "monthly_bytes": 0, "relay_kbps": 0, "max_hosts": 0}
+s.pop("relay_nodes", None)
+if e3 == "relay":
+    b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+    rid, secret = "rn" + os.urandom(6).hex(), b64(os.urandom(24))
+    tok = rid + "." + secret
+    key = hmac.new(secret.encode(), b"ycode-relay-node/1", hashlib.sha256).digest()
+    s["relay_nodes"] = {rid: {"id": rid, "name": "natlab-e3", "hash": hashlib.sha256(tok.encode()).hexdigest(),
+                              "key": b64(key), "created": 1}}
+    open(tokf, "w").write(tok)
 json.dump(s, open(p, "w"))
 PY
     : > "$D/platform/calls.jsonl"
+    local e3flag="--test-probe-e3 203.0.113.2:3480" from
+    [ "$2" = relay ] && e3flag=""
+    from=$(($(wc -l < "$OUT/platform.log" 2>/dev/null || echo 0) + 1))
     "$BIN/ycode-platform" serve --data "$D/platform" --listen 203.0.113.1:8443 --udp 203.0.113.1:3478 \
-        --probe-udp 203.0.113.1:3479 --test-probe-e3 203.0.113.2:3480 --dev-tls >> "$OUT/platform.log" 2>&1 &
+        --probe-udp 203.0.113.1:3479 $e3flag --dev-tls >> "$OUT/platform.log" 2>&1 &
     echo $! > "$D/plat.pid"
-    for i in $(seq 1 100); do (exec 3<>/dev/tcp/203.0.113.1/8443) 2>/dev/null && return 0; sleep 0.1; done
-    echo "the platform did not start"; return 1
+    rm -f "$D/relay.pid"
+    for i in $(seq 1 100); do (exec 3<>/dev/tcp/203.0.113.1/8443) 2>/dev/null && break; sleep 0.1; done
+    (exec 3<>/dev/tcp/203.0.113.1/8443) 2>/dev/null || { echo "the platform did not start"; return 1; }
+    [ "$2" = relay ] || return 0
+    YCP_JOIN=$(cat "$D/relay.token") "$BIN/ycode-platform" relay --control wss://203.0.113.1:8443/node --public 203.0.113.2 \
+        --listen 203.0.113.2:8444 --port 8444 --udp 203.0.113.2:3478 --udp-port 3478 --dev-tls >> "$OUT/$CASE-relay.log" 2>&1 &
+    echo $! > "$D/relay.pid"
+    # E3 is there once the platform lists the relay server and the relay server has its day keys
+    for i in $(seq 1 100); do
+        tail -n +"$from" "$OUT/platform.log" | grep -q "NAT probe: E3 from 1 relay servers \[203.0.113.2:3478\]" \
+            && grep -q "NAT probe keys for days" "$OUT/$CASE-relay.log" && { E3_SEEN=1; return 0; }
+        sleep 0.1
+    done
+    echo "the relay server did not become E3"; return 0
 }
-plat_stop() { kill "$(cat "$D/plat.pid")" 2>/dev/null; while kill -0 "$(cat "$D/plat.pid")" 2>/dev/null; do sleep 0.1; done; }
+plat_stop() {
+    if [ -f "$D/relay.pid" ]; then
+        kill "$(cat "$D/relay.pid")" 2>/dev/null
+        while kill -0 "$(cat "$D/relay.pid")" 2>/dev/null; do sleep 0.1; done
+        rm -f "$D/relay.pid"
+    fi
+    kill "$(cat "$D/plat.pid")" 2>/dev/null; while kill -0 "$(cat "$D/plat.pid")" 2>/dev/null; do sleep 0.1; done
+}
 
 # home <router ns> <home ns> <wan ip> <lan prefix> <mode>
 home() {
@@ -111,12 +146,13 @@ mappings() {   # mappings <router> [the baseline's file]: made since the call
 reset_mappings() { [ -f "$D/$1.natsim" ] && kill -USR1 "$(cat "$D/$1.natsim")"; ports "$1" > "$D/$1.base"; }
 
 serial=0
-run_case() {   # run_case <name> <mode A> <mode B> <brute_off> <wait ms>
+run_case() {   # run_case <name> <mode A> <mode B> <brute_off> <wait ms> <E3>
     CASE=$1
-    local A=$2 B=$3 BRUTE=$4 WAIT=$5 C="$D/case-$1"
+    local A=$2 B=$3 BRUTE=$4 WAIT=$5 E3=$6 C="$D/case-$1"
     rm -rf "$C"; mkdir -p "$C"
     serial=$((serial + 1))
-    plat_start "$BRUTE" || return 1
+    E3_SEEN=0
+    plat_start "$BRUTE" "$E3" || return 1
     home ra ha 203.0.113.10 10.0.1 "$A"
     home rb hb 203.0.113.20 10.0.2 "$B"
     E2E_SERIAL="natlab-$serial-$$" ip netns exec hb "$BIN/natnode" host "$C/host" > "$OUT/$CASE-host.log" 2>&1 &
@@ -140,9 +176,9 @@ run_case() {   # run_case <name> <mode A> <mode B> <brute_off> <wait ms>
     for i in $(seq 1 50); do kill -0 $hp 2>/dev/null || break; sleep 0.1; done
     kill $hp 2>/dev/null
     sleep 0.5
-    python3 - "$CASE" "$A" "$B" "$BRUTE" "$C" "$D/platform/calls.jsonl" "$ma" "$mb" >> "$OUT/results.jsonl" <<'PY'
+    python3 - "$CASE" "$A" "$B" "$BRUTE" "$C" "$D/platform/calls.jsonl" "$ma" "$mb" "$E3" "$E3_SEEN" >> "$OUT/results.jsonl" <<'PY'
 import json, sys
-case, a, b, brute, c, calls, ma, mb = sys.argv[1:]
+case, a, b, brute, c, calls, ma, mb, e3, e3seen = sys.argv[1:]
 res = {}
 for l in open(c + "/dev.out"):
     if l.startswith("RESULT "):
@@ -158,16 +194,16 @@ for l in open(calls):
         rec = r
 print(json.dumps({"case": case, "a": a, "b": b, "brute_off": brute == "1", "nat_a": res.get("nat", ""),
                   "nat_b": open(c + "/host/nat").read().strip(), "device": res, "record": rec,
-                  "mappings": [int(ma), int(mb)]}))
+                  "mappings": [int(ma), int(mb)], "e3": e3, "e3_seen": e3seen == "1"}))
 PY
     unhome ra ha; unhome rb hb
     plat_stop
 }
 
 for spec in $CASES; do
-    IFS='|' read -r name a b brute wait <<<"$spec"
-    echo "== case $name: $a | $b$([ "${brute:-0}" = 1 ] && echo " (brute force off)")"
-    run_case "$name" "$a" "$b" "${brute:-0}" "${wait:-30000}"
+    IFS='|' read -r name a b brute wait e3 <<<"$spec"
+    echo "== case $name: $a | $b$([ "${brute:-0}" = 1 ] && echo " (brute force off)")$([ "${e3:-flag}" = relay ] && echo " (E3: a relay server)")"
+    run_case "$name" "$a" "$b" "${brute:-0}" "${wait:-30000}" "${e3:-flag}"
 done
 ip link del br-nl 2>/dev/null
 exit 0

@@ -127,8 +127,10 @@ type nodeConn struct {
 	mu               sync.Mutex
 	lastStats        time.Time
 	since            time.Time
-	allocs           int   // the node's live allocations (its stats)
-	bytes            int64 // relayed through it since it connected
+	allocs           int    // the node's live allocations (its stats)
+	bytes            int64  // relayed through it since it connected
+	keysDay          int64  // the UTC day its probe keys went (probee3.go relayKeysPush; n.mu)
+	probeAddr        string // its E3: its UDP relay address as IPv4:port (probee3.go; "" none), set before it is listed
 }
 
 func (n *nodeConn) close() { n.once.Do(func() { close(n.done); n.conn.Close() }) }
@@ -347,6 +349,8 @@ func (r *Relay) serveNode(rw http.ResponseWriter, req *http.Request) {
 	if h.Region != "" {
 		n.region = clip(h.Region, 40)
 	}
+	n.probeAddr = probeAddrOf(n.udp)
+	n.send(obj{"t": "welcome"}) // (queued before it is listed: whatever else is sent to it comes after)
 	r.mu.Lock()
 	if old := r.nodes[n.id]; old != nil {
 		old.close()
@@ -363,8 +367,9 @@ func (r *Relay) serveNode(rw http.ResponseWriter, req *http.Request) {
 		return true
 	})
 	go n.writer()
-	n.send(obj{"t": "welcome"})
 	s.logf("relay node %s (%s) connected from %s: udp %v, ws %s, capacity %d", n.id, n.name, remoteIP(req), n.udp, n.ws, n.capacity)
+	s.relayKeysPush(time.Now()) // (its day keys: it answers NAT probes as E3, probee3.go)
+	s.e3Refresh()
 	defer func() {
 		n.close()
 		r.mu.Lock()
@@ -373,6 +378,7 @@ func (r *Relay) serveNode(rw http.ResponseWriter, req *http.Request) {
 		}
 		r.mu.Unlock()
 		s.logf("relay node %s: disconnected", n.id)
+		s.e3Refresh()
 	}()
 	for {
 		ws.SetReadDeadline(time.Now().Add(nodeDead + 10*time.Second))
@@ -646,6 +652,7 @@ type NodeConfig struct {
 	Capacity int
 	Version  string
 	Log      *log.Logger
+	onRelay  func(*Relay) // tests: the node's relay, once made
 }
 
 type nodeHost struct {
@@ -685,8 +692,12 @@ func RunRelayNode(ctx context.Context, cfg NodeConfig) error {
 		cfg.Capacity = nodeCapDef
 	}
 	host := &nodeHost{cfg: cfg, log: cfg.Log}
-	r := &Relay{host: host, byHint: map[[3]byte]*Alloc{}, toBill: map[string]int64{}, nodes: map[string]*nodeConn{}, remote: map[[8]byte]*Alloc{}, probeCap: cfg.Capacity}
+	r := &Relay{host: host, byHint: map[[3]byte]*Alloc{}, toBill: map[string]int64{}, nodes: map[string]*nodeConn{}, remote: map[[8]byte]*Alloc{}, probeCap: cfg.Capacity,
+		nat: newRelayProbe()} // (the NAT probe's E3 on the UDP relay's ports: it answers once the platform sent the day keys)
 	npf.Random(r.secret[:])
+	if cfg.onRelay != nil {
+		cfg.onRelay(r)
+	}
 	for _, a := range cfg.UDP {
 		if err := r.listenUDP(a); err != nil {
 			return err
@@ -725,6 +736,7 @@ func RunRelayNode(ctx context.Context, cfg NodeConfig) error {
 			select {
 			case <-t.C:
 				r.sweep()
+				r.nat.sweep()
 			case <-ctx.Done():
 				return
 			}
@@ -902,6 +914,15 @@ func (r *Relay) nodeCommand(m map[string]json.RawMessage) {
 			}
 			r.mu.Unlock()
 		}
+	case "probe_keys": // (probee3.go: the day keys, for the NAT probe on our UDP ports)
+		var ks []dayKey
+		json.Unmarshal(m["keys"], &ks)
+		if len(ks) > 4 {
+			ks = ks[:4]
+		}
+		if r.nat != nil && r.nat.setDayKeys(ks) > 0 {
+			r.host.logf("relay node: NAT probe keys for days %v", daysOf(ks))
+		}
 	case "release":
 		if id, ok := allocIDOf(rawStr(m, "id")); ok {
 			r.mu.Lock()
@@ -912,6 +933,14 @@ func (r *Relay) nodeCommand(m map[string]json.RawMessage) {
 			}
 		}
 	}
+}
+
+func daysOf(ks []dayKey) []int64 {
+	var out []int64
+	for _, k := range ks {
+		out = append(out, k.Day)
+	}
+	return out
 }
 
 // fixedAlloc: an allocation with the platform's id and key (on a node); a hint already taken: not made (logged)

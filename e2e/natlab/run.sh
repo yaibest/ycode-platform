@@ -18,7 +18,9 @@ VM=ycode-e2e-natlab
 LIBNPF_SRC=${LIBNPF_SRC:-/Volumes/WorkSpace/Projects/Idea/ycode/third_party/libnpf}
 MONOCYPHER_SRC=${MONOCYPHER_SRC:-$(dirname "$LIBNPF_SRC")/monocypher}
 
-# name|router A (the caller's)|router B (the callee's)|brute force off|wait for a direct path (ms)
+# name|router A (the caller's)|router B (the callee's)|brute force off|wait for a direct path (ms)|E3
+# E3: "flag" the platform's --test-probe-e3 on 203.0.113.2:3480 (TESTS ONLY), "relay" a real relay server joined to
+# the platform on 203.0.113.2 (its UDP relay port 3478 is E3: ycode plan 16 step 2, PN2)
 ALL="s1-cone|eim|eim|0|20000
 s3-random|eim|rnd|0|30000
 relay-random|rnd|rnd|0|8000
@@ -30,7 +32,11 @@ s4-adf|rnd|sim:apdm:random:adf|0|30000
 s4-block|sim:apdm:block:apdf:20000-20511|sim:apdm:block:adf:30000-30511|0|30000
 s3-block-miss|eim|sim:apdm:block:apdf:20000-20511:40000-40511|0|45000
 relay-block|sim:apdm:block:apdf:20000-20511|rnd|0|8000
-brute-off|eim|rnd|1|8000"
+brute-off|eim|rnd|1|8000
+s1-cone-e3relay|eim|eim|0|20000|relay
+s3-random-e3relay|eim|rnd|0|30000|relay
+s1-filter-e3relay|sim:eim:preserve:eif|rnd|0|20000|relay
+s3-adm-e3relay|sim:adm:preserve:apdf|eim|0|30000|relay"
 # what 7.1 gives each (the round that runs after the first, when the first is the host4 one: none here), and whether
 # it punches: strategy|punched
 expect() {
@@ -39,6 +45,17 @@ expect() {
     s1-filter) echo "S1|1" ;; s2-seq) echo "S2|1" ;; s2b-seq) echo "S2B|1" ;; s3-block) echo "S3|1" ;;
     s4-adf) echo "S4|1" ;; s4-block) echo "S4|1" ;; relay-block) echo "skip:no_strategy|0" ;; s3-block-miss) echo "S3|1" ;;
     brute-off) echo "skip:no_strategy|0" ;;
+    s1-cone-e3relay) echo "S1|1" ;; s3-random-e3relay) echo "S3|1" ;; s1-filter-e3relay) echo "S1|1" ;;
+    s3-adm-e3relay) echo "S3|1" ;;
+    esac
+}
+# what the nodes must measure with E3 from a relay server (the caller's|the callee's: words of their nat line); none
+# for the others (their E3 is the test flag's)
+expect_nat() {
+    case $1 in
+    s1-cone-e3relay) echo "map=EIM|map=EIM" ;; s3-random-e3relay) echo "map=EIM|map=APDM" ;;
+    s1-filter-e3relay) echo "map=EIM,filter=EIF|map=APDM" ;; s3-adm-e3relay) echo "map=ADM|map=EIM" ;;
+    *) echo "|" ;;
     esac
 }
 
@@ -90,9 +107,11 @@ on bash "$here/lab.sh" "$W/bin" "$W/out" $cases | sed 's/^/   /'
 
 # the checks and the table
 fail=0
-python3 - "$W/out/results.jsonl" "$(for c in $cases; do n=${c%%|*}; echo "$n=$(expect "$n")"; done | tr '\n' ' ')" <<'PY' || fail=1
+python3 - "$W/out/results.jsonl" "$(for c in $cases; do n=${c%%|*}; echo "$n=$(expect "$n")"; done | tr '\n' ' ')" \
+    "$(for c in $cases; do n=${c%%|*}; echo "$n=$(expect_nat "$n")"; done | tr '\n' ' ')" <<'PY' || fail=1
 import json, sys
 want = dict(x.split("=", 1) for x in sys.argv[2].split())
+want_nat = dict(x.split("=", 1) for x in sys.argv[3].split())
 rows, bad = [], 0
 def ok(cond, what):
     global bad
@@ -108,6 +127,12 @@ for l in open(sys.argv[1]):
         ok(False, f"{case}: {r['error']}")
         continue
     rec, dev = r["record"], r["device"]
+    for side, words in zip(("a", "b"), want_nat.get(case, "|").split("|")):
+        line = r.get("nat_" + side, "")
+        for w in filter(None, words.split(",")):
+            ok(w in line.split(), f"{case}: {side} measured {line!r}, wanted {w} (E3 from the relay server)")
+    if r.get("e3") == "relay":
+        ok(r.get("e3_seen"), f"{case}: the platform did not list the relay server as E3")
     rounds = rec.get("rounds", [])
     strats = [x["s"] for x in rounds]
     first = strats[0] if strats else "none"
@@ -147,7 +172,7 @@ for l in open(sys.argv[1]):
         nr = max(1, len([x for x in rounds if x["s"].startswith(s)]))
         lim = [l * nr for l in lim]
     ok(ma <= lim[0] and mb <= lim[1], f"{case}: the NATs' mappings {ma} / {mb} within {lim[0]} / {lim[1]}")
-    rows.append((case, r["a"], r["b"], " ".join(strats) or "-", "direct" if punched else "relay",
+    rows.append((case + (" (E3 relay)" if r.get("e3") == "relay" else ""), r["a"], r["b"], " ".join(strats) or "-", "direct" if punched else "relay",
                  f"{dev.get('direct_ms')} ms" if punched else "-", win.get("ms", "-") if win else "-",
                  f"{win.get('sock', 0) if win else max([x.get('sock', 0) for x in rounds] or [0])}",
                  f"{win.get('m', 0) if win else max([x.get('m', 0) for x in rounds] or [0])}",

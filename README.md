@@ -154,7 +154,8 @@ maintenance and tests), `--signup off|invite|open` (the first value; the
 console's setting wins after that), `--relay-capacity N` (sessions the
 platform's own relay takes before calls go to the relay servers). Tests only: `--test-one-host` (security.md 11.1's
 `test_one_host`: the nodes on this host, loopback candidates count as LAN ones) and `--test-probe-e3 ADDR` (a third
-probe endpoint on this host, so that the nodes measure their mapping). Set `YCODE_PLATFORM_DEBUG=1` to log every relayed
+probe endpoint on this host, so that the nodes measure their mapping; set, it is E3 for everyone in place of the relay
+servers'). Set `YCODE_PLATFORM_DEBUG=1` to log every relayed
 datagram.
 
 ### The web pages
@@ -290,10 +291,31 @@ Against libnpf 0.9.28's protocol (`docs/protocol/signaling.md`,
   acknowledgement and one `BIND_RESP` to the requester's other mapping (its IP
   only), the two no longer than the request; today's or yesterday's key, a
   ticket of ours, `ts_ms` within 60 s, 20 a second per ticket and 200 per IP
-  (bursts of twice that); anything else is dropped unanswered. No E3 (another
-  server's IP) yet: a host whose E1 and E2 mappings are the same has mapping
-  `UNKNOWN`. `nat_report` keeps the profile, and `pub_ip` counts as seen when
-  its `pub_proof` checks (hole punching uses it).
+  (bursts of twice that); anything else is dropped unanswered. `nat_report`
+  keeps the profile, and `pub_ip` counts as seen when its `pub_proof` checks
+  (hole punching uses it).
+- **E3 from relay servers** (design PN2; `internal/server/probee3.go`): the
+  third `probe` endpoint is the UDP relay address of a relay server that is
+  online, not disabled in the console, and on an IPv4 other than E1's (a name
+  is resolved when it connects). The eligible ones are sorted by id and a
+  connection gets entry (its node number or client id) mod their count:
+  spread over them, stable while the set is unchanged (at most 256 listed).
+  The set is made again when a relay server connects or goes and every 5 s;
+  when it changes, each online connection whose endpoints changed gets a
+  `probe` event at its own random moment within 30 s (one timer per
+  connection at most; a push finding the endpoints unchanged is not sent).
+  Without such a relay server there is no E3: a host whose E1 and E2 mappings
+  are the same has mapping `UNKNOWN`. A relay server answers the probes on its
+  UDP relay ports with the same code (the same demux as E1: what its
+  allocations do not claim, of a probe's length, is tried as a probe), but
+  it gets only the day keys from the platform (`probe_keys` on the sealed
+  node connection, today's and tomorrow's, at connect and in the first sweep
+  after each UTC midnight; it keeps the latest 4 days): it checks the
+  envelope, the window (by its own clock: it must be within 60 s of the
+  devices', which follow the platform's) and the length, limits 200 a second
+  per source IP, accepts any ticket bytes and gives no address proof (libnpf
+  keeps only E1's, and takes the server time from E1 only). `--test-probe-e3`
+  (tests), when set, is every connection's E3 instead.
 - **Enrolment** (`enroll`, one model `ycode`): the vendor chain (vendor issuer
   intermediate → vendor certificate → model certificate) and the
   registration, both signatures over the handshake hash, the hardware
@@ -366,8 +388,7 @@ The web pages (above): accounts made by sign-up or in the console as well, an
 account's `admin`, `disabled`, `pending` and unverified (refused at every
 login, signaling included); plans and quotas, claim codes, relay servers.
 
-Not implemented (later): UDP signaling carriage, E3 (the NAT probe on a second IP: until then a node's mapping is
-`APDM` or `UNKNOWN`, planned as hard: S3 / S4 / S2B where the table has them, else the relay), the console's page for
+Not implemented (later): UDP signaling carriage, the console's page for
 the brute-force switch (its API is there), payment (plans are set by an admin), multiple signaling servers, hosted trust
 (`grant`), terminal approval and primary devices, device lists and binding,
 public mappings, hosted services, `node_enroll`.
@@ -409,7 +430,8 @@ loopback through the candidates' probes, and the record's numbers are within sec
 `e2e/natlab/run.sh` (macOS with OrbStack) is the NAT lab: a Linux machine made for the run (`ycode-e2e-natlab`,
 deleted after it), two homes in network namespaces, each behind a router namespace doing NAT (Linux's MASQUERADE,
 `--random-fully`, or `e2e/natlab/natsim`, a userspace NAT on a TUN device for sequential ports, port blocks, EIF and
-ADF), the platform on a bridge with two public IPs (E3 on the second); for each case the strategy 7.1 gives, direct or
+ADF), the platform on a bridge with two public IPs (E3 on the second: the test flag's port, or in the `*-e3relay` cases
+a real `relay` process joined to the platform, whose measured mappings are checked); for each case the strategy 7.1 gives, direct or
 not, the time, and section 8's limits (the record's sockets and probes, the mappings each NAT made). `lab.sh` has
 what each case runs.
 

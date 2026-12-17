@@ -138,7 +138,7 @@ func (p *party) ident() string {
 // platformIPs: the platform's own (its relay and probe addresses): never a candidate passed on
 func (s *Server) platformIPs() []net.IP {
 	var out []net.IP
-	for _, a := range append(append([]string{}, s.keys.RelayUDP...), s.probeEndpoints()...) {
+	for _, a := range append(append(append([]string{}, s.keys.RelayUDP...), s.probeEndpoints()...), s.e3All()...) {
 		if h, _, err := net.SplitHostPort(a); err == nil {
 			if ip := net.ParseIP(h); ip != nil {
 				out = append(out, ip)

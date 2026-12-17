@@ -32,6 +32,16 @@ firewall-cmd --permanent --add-port=443/tcp --add-port=3478/udp --add-port=3479/
 
 (A relay server needs only TCP 443 and UDP 3478.)
 
+**A relay server on another public IP completes the NAT probe.** A computer measures its NAT against three
+addresses: the platform's UDP 3478 and 3479, and UDP 3478 of a relay server whose public IP is not the platform's.
+Without one, a computer whose router keeps one mapping for both of the platform's ports cannot tell an easy NAT
+(endpoint-independent) from a harder one, so it is treated as hard and fewer calls go direct. With one (any relay
+server you run elsewhere; it needs no extra port, but its UDP 3478 must be reachable from the internet), computers
+get their full profile: the platform gives each computer one such relay server (spread over them if you have
+several) and tells the online computers within 30 seconds when one joins or goes away. The platform sends a relay
+server only the day's probe keys, never its secrets. Keep the relay server's clock right (NTP, as systemd's
+timesyncd does by default): it ignores probes more than 60 seconds off its own time.
+
 When UDP 3478 is blocked YCode still works: sessions move to the WebSocket relay on TCP 443. UDP is faster. YCode
 computers measure their NAT against UDP 3478 and 3479 when they log in (whether UDP works, and how their router maps
 ports: what direct connections will need); with 3479 blocked they still find UDP, not the rest.
@@ -136,7 +146,9 @@ Devices & remote › Relay nodes** in YCode), else the nearest by what the calle
 the relay servers every 10 minutes), then the one with the most room.
 
 A relay server connects to the platform's `/node` over WebSocket, so it works when the platform is behind a WAF
-too. Its own ports (TCP 443, UDP 3478) are reached by devices directly: don't put a relay server behind a WAF.
+too. Its own ports (TCP 443, UDP 3478) are reached by devices directly: don't put a relay server behind a WAF. On a
+public IP other than the platform's, its UDP 3478 also answers the computers' NAT probes (the third address, above);
+a relay server disabled in the console is not used for that.
 
 "Install command again" in the console makes a new token. The old one stops working at once, and a connected relay
 server is let go. Run the new line on that machine; it installs over the old one.

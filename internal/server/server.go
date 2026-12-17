@@ -35,8 +35,8 @@ type Config struct {
 	Listen    string // the TCP address of the WSS listener (signaling and the WS relay)
 	UDPListen []string
 	ProbeUDP  string // E2 of the NAT probe (natprobe.go): the UDP address of a socket of its own ("" none)
-	// TestProbeE3: tests only: a third probe endpoint on this host (a socket of its own, after E2), until relay
-	// nodes give E3 (ycode plan 16 step 2); the e2e's way to a known mapping (EIM) on 127.0.0.1
+	// TestProbeE3: tests only: a third probe endpoint on this host (a socket of its own, after E2); set, it is every
+	// connection's E3 in place of the relay servers' (probee3.go); the e2e's way to a known mapping (EIM) on 127.0.0.1
 	TestProbeE3 string
 	// TestOneHost: tests only (security.md 11.1 test_one_host): the platform and the nodes on one host, loopback
 	// counts as a LAN address and public candidates need not be seen ones
@@ -84,12 +84,15 @@ type Server struct {
 	relayedDay int64  // bytes relayed that day by calls that ended (mu)
 
 	relay     *Relay
-	probePort int         // E2's port (0: none)
-	probeE3   int         // the tests' E3 port (TestProbeE3; 0: none)
-	probeE3IP string      // ... and its IP when it names one other than the relay's (a NAT lab's second public IP)
-	pt        punchTables // punchhard.go: the callers' hard-side rounds, the ranges seen
-	probes    probeStore  // nodes.go: what each host measured
-	prefs     prefState   // nodes.go: accounts whose relay choice the last call passed over
+	probePort int           // E2's port (0: none)
+	probeE3   int           // the tests' E3 port (TestProbeE3; 0: none)
+	probeE3IP string        // ... and its IP when it names one other than the relay's (a NAT lab's second public IP)
+	e3mu      sync.Mutex    // guards e3List and the connections' probeSent, probeSet, probeTimer (a leaf: nothing locked under it)
+	e3List    []string      // probee3.go: the eligible relay servers' E3 addresses, by relay server id
+	e3Spread  time.Duration // probee3.go: the probe pushes' spread (probePushSpread; e3mu)
+	pt        punchTables   // punchhard.go: the callers' hard-side rounds, the ranges seen
+	probes    probeStore    // nodes.go: what each host measured
+	prefs     prefState     // nodes.go: accounts whose relay choice the last call passed over
 	lim       *limits
 	web       *web
 	quota     *quotas
@@ -125,7 +128,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, keys: k, store: st, log: cfg.Log, nodes: map[uint64]*Conn{},
 		clients: map[[32]byte]*Conn{}, calls: map[string]*Call{}, perIP: map[string]int{},
-		replace: map[uint64][]int64{}, lim: newLimits(), quota: newQuotas(), pow: newPow(), links: newLinks(), done: make(chan struct{})}
+		replace: map[uint64][]int64{}, e3Spread: probePushSpread, lim: newLimits(), quota: newQuotas(), pow: newPow(), links: newLinks(), done: make(chan struct{})}
 	if k.ServerList == "" {
 		k.SignList()
 		if err := k.Save(cfg.Data); err != nil {
@@ -376,6 +379,8 @@ func (s *Server) sweep() {
 			s.relay.nat.sweep()
 		}
 		s.keysPush(time.Now())
+		s.e3Refresh()
+		s.relayKeysPush(time.Now())
 		s.callsSweep()
 		s.lim.sweep()
 		if n++; n%12 == 0 { // once a minute
