@@ -115,6 +115,8 @@ curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/in
 2. 否则选被呼叫的电脑测得最近的那台（YCode 主机每 10 分钟测一次各台中转）；
 3. 距离差不多时选空闲最多的。
 
+平台自己也中转，和中转服务器一样在控制台管：**服务器 › 这台服务器 › 编辑**。**启用**：和中转服务器一起参与选择；**仅兜底**：只在没有中转服务器能接时才用（离线、满了、不在套餐里）；**关闭**：不接，中转服务器都接不了的呼叫只靠打洞。还能指定哪些套餐可以用、容量（分配数，一次呼叫两个；满了就不再接）和地区。改了以后新呼叫马上照新的走；已经在它上面的会话照旧，它的 UDP 3478 不管哪种都照常开着，给 NAT 探测用。控制台没设置过时按 `--relay-capacity`（大于 0：启用，容量就是它；0：仅兜底）。有中转服务器分担会话时，设成仅兜底或关闭，平台的带宽就留给信令。
+
 中转服务器通过 WebSocket 连平台的 `/node`，所以平台在 WAF 后面时也能加入。中转自己的端口（TCP 443、UDP 3478）是设备直接连的：不要把中转服务器放到 WAF 后面。公网 IP 和平台不同时，它的 UDP 3478 也应答电脑的 NAT 探测（上面说的第三个地址）；在控制台停用的中转服务器不做这件事。
 
 控制台的“重新生成安装命令”会换一个新令牌：旧的立即作废，已经连着的中转会被断开。在那台机器上运行新的命令，它会覆盖旧的安装。
@@ -133,7 +135,7 @@ curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/in
 # 自己的证书
 ... | sudo sh -s -- --public plat.example.com --cert fullchain.pem --key privkey.pem --admin you@example.com
 # 给 serve 的更多参数
-... | sudo sh -s -- --domain plat.example.com --serve-args "--signup open --relay-capacity 0"
+... | sudo sh -s -- --domain plat.example.com --serve-args "--signup open --relay-capacity 0"   # （平台自己的中转：控制台设置前只兜底）
 # 中转服务器
 ... | sudo sh -s -- relay --token ID.SECRET --control wss://plat.example.com/node [--public 203.0.113.7] [--region hk]
 # 装成容器而不是服务：加 --docker（需要已经装好 Docker）

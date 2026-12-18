@@ -138,6 +138,7 @@ func New(cfg Config) (*Server, error) {
 	st.Do(migrateNodes) // (tiers to plans, free-typed regions into the library: once)
 	s.relay = newRelay(s)
 	s.relay.onBound = s.onRelayBound
+	st.Do(func(x *State) bool { s.relay.setLocal(x.Settings.LocalRelay); return false })
 	if m, err1 := npf.UnB64N(k.ProbeMaster, 32); err1 == nil {
 		if t, err2 := npf.UnB64N(k.TicketSecret, 32); err2 == nil {
 			s.relay.nat = newNatProbe(m, t)

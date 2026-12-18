@@ -804,6 +804,48 @@ function PlansField({ value, onChange }: { value: number[]; onChange: (v: number
 }
 
 /** add a relay server, or edit one (its name, region and plans) */
+type LocalRelayRow = { allocs: number; udp: string[] | null; ws: string; has: boolean; mode: 'on' | 'fallback' | 'off'; plans: number[]; capacity: number; region: string; default_capacity: number; set: boolean }
+
+function LocalModeBadge({ mode }: { mode: LocalRelayRow['mode'] }) {
+  const { t } = useI18n()
+  return <Badge variant={mode === 'on' ? 'secondary' : mode === 'off' ? 'destructive' : 'outline'}>{t(`lr_${mode}`)}</Badge>
+}
+
+// this server's own relay: on, fallback only, off; its plans, region, capacity (localrelay.go)
+function LocalRelayDrawer({ local, trigger, onDone }: { local: LocalRelayRow; trigger: React.ReactNode; onDone: () => void }) {
+  const { t } = useI18n()
+  const act = useActionToast()
+  const blank = { mode: local.mode, plans: local.plans, region: local.region, capacity: String(local.capacity || (local.mode === 'fallback' ? 0 : local.default_capacity || 1000)) }
+  const [f, setF] = useState(blank)
+  const [open, setOpen] = useState(false)
+  const submit = async () => {
+    const ok = await act(() => post('/admin/local-relay', { mode: f.mode, plans: f.plans, region: f.region, capacity: Number(f.capacity) || 0 }), t('ok_saved'))
+    if (ok) onDone()
+    return ok
+  }
+  const reset = async () => { if (await act(() => post('/admin/local-relay', { reset: true }), t('ok_saved'))) { onDone(); setOpen(false) } }
+  return (
+    <FormDrawer trigger={trigger} open={open} onOpenChange={v => { setOpen(v); if (v) setF(blank) }}
+      title={t('lr_edit_t')} description={t('lr_edit_p')} submit={t('save')} onSubmit={submit}>
+      <FieldGroup>
+        <Field>
+          <FieldLabel>{t('lr_mode')}</FieldLabel>
+          <ToggleGroup type="single" variant="outline" value={f.mode} onValueChange={v => v && setF({ ...f, mode: v as LocalRelayRow['mode'], capacity: v === 'on' && f.capacity === '0' ? String(local.default_capacity || 1000) : f.capacity })}>
+            <ToggleGroupItem value="on">{t('lr_on')}</ToggleGroupItem><ToggleGroupItem value="fallback">{t('lr_fallback')}</ToggleGroupItem><ToggleGroupItem value="off">{t('lr_off')}</ToggleGroupItem>
+          </ToggleGroup>
+          <FieldDescription>{t(`lr_${f.mode}_p`)}</FieldDescription>
+        </Field>
+        {f.mode !== 'off' && <>
+          <Field><FieldLabel htmlFor="lr-cap">{t('capacity')}</FieldLabel><Input id="lr-cap" type="number" inputMode="numeric" min={f.mode === 'on' ? 1 : 0} max={1048576} value={f.capacity} onChange={e => setF({ ...f, capacity: e.target.value })} required /><FieldDescription>{t('lr_capacity_p')}</FieldDescription></Field>
+          <PlansField value={f.plans} onChange={v => setF({ ...f, plans: v })} />
+        </>}
+        <RegionField id="lr-region" value={f.region} onChange={v => setF({ ...f, region: v })} />
+        {local.set && <Button type="button" variant="ghost" className="self-start" onClick={reset}>{t('lr_reset')} · {t('lr_default', { n: local.default_capacity })}</Button>}
+      </FieldGroup>
+    </FormDrawer>
+  )
+}
+
 function NodeDrawer({ node, trigger, onDone, onMade }: { node?: RelayNode; trigger: React.ReactNode; onDone: () => void; onMade?: (m: NodeMade) => void }) {
   const { t } = useI18n()
   const act = useActionToast()
@@ -854,7 +896,7 @@ export function Servers() {
   const act = useActionToast()
   const [made, setMade] = useState<NodeMade | null>(null)
   const l = useList('/admin/nodes', 'nodes')
-  const r = useQuery({ queryKey: l.key, queryFn: () => get<Page<RelayNode> & { local: { allocs: number; udp: string[] | null; ws: string; capacity: number }; control: string }>(l.url), refetchInterval: 10_000, placeholderData: keepPreviousData })
+  const r = useQuery({ queryKey: l.key, queryFn: () => get<Page<RelayNode> & { local: LocalRelayRow; control: string }>(l.url), refetchInterval: 10_000, placeholderData: keepPreviousData })
   const regs = useRegions()
   const plans = usePlans()
   const refresh = () => { qc.invalidateQueries({ queryKey: ['nodes'] }); qc.invalidateQueries({ queryKey: ['regions'] }) }
@@ -871,9 +913,14 @@ export function Servers() {
       <NodeInstall made={made} onClose={() => setMade(null)} />
       {r.data && (
         <Card>
-          <CardHeader><CardTitle>{t('this_server')}</CardTitle><CardDescription>{t('this_server_p')}</CardDescription><CardAction><OnlineBadge online /></CardAction></CardHeader>
-          <CardContent><Kv rows={[[t('sessions'), r.data.local.allocs], [t('udp_relay'), <span className="font-mono text-xs">{r.data.local.udp?.join(', ') || '—'}</span>],
-            [t('ws_relay'), <span className="font-mono text-xs">{r.data.local.ws}</span>], [t('capacity'), r.data.local.capacity || t('nodes_only')], [t('node_endpoint'), <span className="font-mono text-xs">{r.data.control}</span>]]} /></CardContent>
+          <CardHeader><CardTitle>{t('this_server')}</CardTitle><CardDescription>{t('this_server_p')}</CardDescription>
+            <CardAction className="flex items-center gap-2"><LocalModeBadge mode={r.data.local.mode} /><LocalRelayDrawer local={r.data.local} onDone={refresh} trigger={<Button variant="outline" size="sm">{t('lr_edit')}</Button>} /></CardAction></CardHeader>
+          <CardContent className="flex flex-col gap-4">
+            {r.data.local.mode === 'off' && <Alert><BanIcon /><AlertDescription>{t('lr_off_alert')}</AlertDescription></Alert>}
+            <Kv rows={[[t('lr_mode'), <>{t(`lr_${r.data.local.mode}`)}<div className="text-xs text-muted-foreground">{t(`lr_${r.data.local.mode}_p`)}{!r.data.local.set && ` · ${t('lr_default', { n: r.data.local.default_capacity })}`}</div></>],
+            [t('node_plans'), planNames(r.data.local.plans)], [t('region'), r.data.local.region ? regionName(regs.data?.rows.find(x => x.code === r.data.local.region), r.data.local.region, lang) : '—'],
+            [t('sessions'), `${r.data.local.allocs}${r.data.local.capacity ? ` / ${r.data.local.capacity}` : ''}`], [t('udp_relay'), <span className="font-mono text-xs">{r.data.local.udp?.join(', ') || '—'}</span>],
+            [t('ws_relay'), <span className="font-mono text-xs">{r.data.local.ws}</span>], [t('node_endpoint'), <span className="font-mono text-xs">{r.data.control}</span>]]} /></CardContent>
         </Card>
       )}
       <Search value={l.q} onSearch={l.setQ} placeholder={t('nodes_search')} />

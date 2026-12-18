@@ -213,12 +213,16 @@ func (s *Server) onCall(c *Conn, m *Msg) {
 		if terms.billTo != "" {
 			s.prefMissed(terms.billTo, sel.missed)
 		}
-		s.relay.setTerms(terms, k.alloc[0], k.alloc[1])
-		k.rec.Relays = append(k.rec.Relays, k.alloc[0].mode+"/"+k.alloc[1].mode)
-		if k.alloc[0] != nil && k.alloc[0].node != nil {
-			k.rec.Node = k.alloc[0].node.id
-		}
 		k.rec.BillTo = terms.billTo
+		if k.alloc[0] == nil { // (localrelay.go: this server's relay off, fallback or full, and no relay server)
+			s.logf("call %s: no relay may take it (this server's own relay and the relay servers): punching only", id)
+		} else {
+			s.relay.setTerms(terms, k.alloc[0], k.alloc[1])
+			k.rec.Relays = append(k.rec.Relays, k.alloc[0].mode+"/"+k.alloc[1].mode)
+			if k.alloc[0].node != nil {
+				k.rec.Node = k.alloc[0].node.id
+			}
+		}
 	}
 	rep := obj{}
 	if k.alloc[0] != nil {
@@ -556,6 +560,10 @@ func (s *Server) relayAgain(k *Call) {
 		return
 	}
 	a, b := s.relay.allocPair(k, udpA, udpB, &nodeSel{level: terms.level, pref: terms.pref})
+	if a == nil {
+		s.logf("call %s: the direct path lost after the relays went, and no relay may take it now", k.id)
+		return
+	}
 	s.relay.setTerms(terms, a, b)
 	k.mu.Lock()
 	if k.state != csAccepted {

@@ -170,33 +170,30 @@ func (n *nodeConn) writer() {
 	}
 }
 
-// pickNode: the relay node to put a new call on, nil for this server: the one with the most room, this server
-// counting as a node of localCap (0: always a node when there is one)
-func (r *Relay) pickNode(level int) *nodeConn { return r.pick(&nodeSel{level: level}) }
+// pickNode: the relay node to put a new call on, nil for this server or none (the tests)
+func (r *Relay) pickNode(level int) *nodeConn { n, _ := r.pick(&nodeSel{level: level}); return n }
 
-// pick: the account's choice when it can take the call (sel.missed when not), else the nearest by the callee's
-// measurement, else the one with the most room
-func (r *Relay) pick(sel *nodeSel) *nodeConn {
+// pick: where a new call's relays go: n a relay node, nil with ok this server's own relay, ok false none may take it
+// (localrelay.go). The account's choice when it can take the call (sel.missed when not), else the nearest by the
+// callee's measurement, else the one with the most room (this server counting as one when its mode is on), else
+// this server when it takes what no relay server can (on, fallback)
+func (r *Relay) pick(sel *nodeSel) (*nodeConn, bool) {
 	level := sel.level
 	if sel.pref != "" {
 		r.mu.Lock()
 		n := r.nodes[sel.pref]
-		local := len(r.byHint)
 		r.mu.Unlock()
 		switch {
-		case sel.pref == "platform" && r.hasLocal() && r.localCap > 0 && local < r.localCap:
-			return nil
+		case sel.pref == "platform" && r.localFor(level, false):
+			return nil, true
 		case n != nil && n.alive() && planIn(n.plans, level) && n.room():
-			return n
+			return n, true
 		}
 		sel.missed = true
 	}
 	if len(sel.rtt) > 0 {
-		if n, local, ok := r.nearest(sel); ok {
-			if local {
-				return nil
-			}
-			return n
+		if n, _, ok := r.nearest(sel); ok {
+			return n, true // (nil: this server)
 		}
 	}
 	r.mu.Lock()
@@ -206,13 +203,12 @@ func (r *Relay) pick(sel *nodeSel) *nodeConn {
 			cands = append(cands, n)
 		}
 	}
-	local := len(r.byHint)
 	r.mu.Unlock()
-	var best *nodeConn
-	bestLoad := 2.0
-	if r.localCap > 0 {
-		bestLoad = float64(local) / float64(r.localCap)
+	bestLoad, local := r.localLoad(level)
+	if !local {
+		bestLoad = 2
 	}
+	var best *nodeConn
 	for _, n := range cands {
 		if !n.alive() {
 			continue
@@ -224,10 +220,10 @@ func (r *Relay) pick(sel *nodeSel) *nodeConn {
 			best, bestLoad = n, load
 		}
 	}
-	if best == nil && r.localCap == 0 && len(cands) > 0 && !r.hasLocal() {
-		return nil
+	if best != nil {
+		return best, true
 	}
-	return best
+	return nil, r.localFor(level, true)
 }
 
 func (r *Relay) hasLocal() bool { return len(r.socks) > 0 || r.host.relayWS() != "" }
@@ -507,9 +503,7 @@ func (w *web) adminNodes(q *req) {
 		}
 		return less(rows[i], rows[j])
 	})
-	r.mu.Lock()
-	local := obj{"allocs": len(r.byHint), "udp": r.host.relayUDP(), "ws": r.host.relayWS(), "capacity": r.localCap}
-	r.mu.Unlock()
+	local := w.s.localRow()
 	q.ok(paged(q, rows, obj{"local": local, "control": strings.TrimSuffix(strings.Replace(w.s.keys.URL, "/sig", "/node", 1), "/")}))
 }
 
@@ -1024,10 +1018,9 @@ func (r *Relay) nearest(sel *nodeSel) (*nodeConn, bool, bool) {
 			cands = append(cands, n)
 		}
 	}
-	local := len(r.byHint)
 	r.mu.Unlock()
 	best, bestRTT, isLocal := (*nodeConn)(nil), 1<<30, false
-	if ms, ok := sel.rtt["platform"]; ok && ms >= 0 && r.hasLocal() && r.localCap > 0 && local < r.localCap {
+	if ms, ok := sel.rtt["platform"]; ok && ms >= 0 && r.localFor(sel.level, false) {
 		bestRTT, isLocal = ms, true
 	}
 	for _, n := range cands {

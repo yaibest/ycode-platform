@@ -92,6 +92,7 @@ func (w *web) routes(mux *http.ServeMux) {
 	h("GET /api/admin/settings", w.admin(w.adminSettings))
 	h("POST /api/admin/settings", w.admin(w.adminSettingsPost))
 	h("POST /api/admin/settings/punch", w.admin(w.adminPunchSettings))
+	h("POST /api/admin/local-relay", w.admin(w.adminLocalRelay))
 	h("GET /api/admin/punch", w.admin(w.adminPunch))
 	h("GET /api/admin/audit", w.admin(w.adminAudit))
 	w.moreRoutes(h)

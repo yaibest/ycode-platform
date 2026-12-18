@@ -151,8 +151,8 @@ share codes only when an account is its owner; ycode's design),
 `--relay-needs-owner` (default `false`: everyone gets relays, the one free
 tier), `--redirect ID` (every login is told to move to server `ID`;
 maintenance and tests), `--signup off|invite|open` (the first value; the
-console's setting wins after that), `--relay-capacity N` (sessions the
-platform's own relay takes before calls go to the relay servers). Tests only: `--test-one-host` (security.md 11.1's
+console's setting wins after that), `--relay-capacity N` (the default for the
+platform's own relay until the console sets it: above 0 on with that capacity, 0 fallback only). Tests only: `--test-one-host` (security.md 11.1's
 `test_one_host`: the nodes on this host, loopback candidates count as LAN ones) and `--test-probe-e3 ADDR` (a third
 probe endpoint on this host, so that the nodes measure their mapping; set, it is E3 for everyone in place of the relay
 servers'). Set `YCODE_PLATFORM_DEBUG=1` to log every relayed
@@ -244,8 +244,13 @@ machine `ycode-platform relay --join TOKEN --control wss://PLATFORM/node`
 connects back (a challenge, then every message sealed with XChaCha20-Poly1305
 under a key from the token's secret, so TLS is not trusted alone). The
 platform keeps the signaling; calls' relay allocations go to the least loaded
-node online (its own relay first, up to `--relay-capacity`), nodes report
-their load every 5 s, and quotas and speeds are applied on the node.
+node online, nodes report their load every 5 s, and quotas and speeds are applied on the node. The
+platform's own relay is managed like a relay server (console › Servers › This server, `POST
+/api/admin/local-relay`, kept in `state.json`'s settings, `localrelay.go`): **on** (a choice like the
+nodes: the account's choice, the nearest, the most room), **fallback** (only when no node can take a call)
+or **off**; the plans that may use it, its capacity (allocations, two a call) and region. A call nothing may
+take goes on without relays (punching only); the calls on it keep their relays; its UDP port stays open for
+the NAT probe. Not set in the console: `--relay-capacity`'s default.
 
 The pages follow `docs/web.md`: every list that can grow is paged on the
 server (`?p=`, `?n=` 20/50/100, `?q=`, `?sort=`; the answer carries the total),

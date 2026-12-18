@@ -137,10 +137,10 @@ type Relay struct {
 	toBill map[string]int64 // billed bytes not yet charged, by account (the sweep charges them)
 
 	// relay nodes (relaynode.go), on the platform's server only: the connected ones, the allocations made on them
-	// (mirrors: the bytes from their stats), the local relay's capacity when choosing (0: only the nodes)
-	nodes    map[string]*nodeConn
-	remote   map[[8]byte]*Alloc
-	localCap int
+	// (mirrors: the bytes from their stats), and how this server's own relay takes new calls (localrelay.go; r.mu)
+	nodes  map[string]*nodeConn
+	remote map[[8]byte]*Alloc
+	local  LocalRelay
 
 	probes   probeLimit // nodes.go: the probes' rate by source address
 	probeCap int        // the load a probe answers with is of this many sessions
@@ -154,7 +154,7 @@ type Relay struct {
 
 func newRelay(s *Server) *Relay {
 	r := &Relay{host: s, byHint: map[[3]byte]*Alloc{}, toBill: map[string]int64{}, nodes: map[string]*nodeConn{},
-		remote: map[[8]byte]*Alloc{}, localCap: s.cfg.LocalRelayCap, probeCap: s.cfg.LocalRelayCap}
+		remote: map[[8]byte]*Alloc{}, local: localDefault(s.cfg.LocalRelayCap), probeCap: s.cfg.LocalRelayCap}
 	npf.Random(r.secret[:])
 	return r
 }
@@ -262,12 +262,17 @@ func (r *Relay) alloc(k *Call, side int, udp bool) *Alloc {
 	return r.newAlloc(mode, func(a *Alloc) { a.call, a.side = k, side })
 }
 
-// allocPair: both sides of a call, on this relay or on the relay node with the most room (both on the same one)
+// allocPair: both sides of a call, on this relay or on the relay node with the most room (both on the same one);
+// nil, nil when none may take it (localrelay.go)
 func (r *Relay) allocPair(k *Call, udpA, udpB bool, sel *nodeSel) (*Alloc, *Alloc) {
 	if sel == nil {
 		sel = &nodeSel{}
 	}
-	if n := r.pick(sel); n != nil {
+	n, ok := r.pick(sel)
+	if !ok { // (nothing may take it: the call goes on without relays, punching only)
+		return nil, nil
+	}
+	if n != nil {
 		a, b := r.remoteAlloc(n, k, 0, udpA), r.remoteAlloc(n, k, 1, udpB)
 		r.mu.Lock()
 		a.peer, b.peer = b, a

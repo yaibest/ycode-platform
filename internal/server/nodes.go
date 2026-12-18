@@ -131,11 +131,12 @@ func (s *Server) nodeList(level int) []nodeView {
 	for id, n := range r.nodes {
 		conns[id] = n
 	}
-	local := len(r.byHint)
+	l, allocs := r.localSnap()
 	r.mu.Unlock()
 	var out []nodeView
-	if r.hasLocal() && r.localCap > 0 {
-		v := nodeView{ID: "platform", Name: s.keys.Name, InPlan: true, Online: true, Load: local * 100 / r.localCap}
+	if r.hasLocal() && l.Mode == localOn && l.Capacity > 0 { // (a choice only when on: fallback is not one)
+		v := nodeView{ID: "platform", Name: s.keys.Name, Region: l.Region, InPlan: planIn(l.Plans, level), Online: true,
+			Load: min(allocs*100/l.Capacity, 100)}
 		if u := s.relayUDP(); len(u) > 0 {
 			v.Probe = u[0]
 		}
@@ -388,8 +389,11 @@ func (s *Server) setRelayPref(acct, node, by string) error {
 					err = errPrefPlan
 					return false
 				}
-			} else if !(s.relay.hasLocal() && s.relay.localCap > 0) {
+			} else if l, _ := s.relay.localNow(); !s.relay.hasLocal() || l.Mode != localOn {
 				err = errPrefNode
+				return false
+			} else if !planIn(l.Plans, levelOf(st, acct)) {
+				err = errPrefPlan
 				return false
 			}
 		}

@@ -73,6 +73,16 @@ type Settings struct {
 	// BruteOff: brute-force hole punching (S3, S4) off for the whole platform (design PN6; nat-traversal.md 8
 	// "暴力打洞开关"): the calls whose plan needs them get skip no_strategy and stay on the relay
 	BruteOff bool `json:"brute_off,omitempty"`
+	// LocalRelay: this server's own relay as the console set it (localrelay.go; nil: from --relay-capacity)
+	LocalRelay *LocalRelay `json:"local_relay,omitempty"`
+}
+
+// LocalRelay: how this server's own relay takes new calls (localrelay.go)
+type LocalRelay struct {
+	Mode     string `json:"mode"`             // on, fallback (only when no relay server can), off
+	Plans    []int  `json:"plans,omitempty"`  // the plan levels that may use it (none: every plan)
+	Capacity int    `json:"capacity"`         // its allocations at most (2 a call); 0: no limit (fallback only)
+	Region   string `json:"region,omitempty"` // shown to users beside it
 }
 
 type SMTPConf struct {

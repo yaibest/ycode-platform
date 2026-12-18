@@ -393,7 +393,7 @@ func TestRelayNode(t *testing.T) {
 		t.Fatal("the node did not join")
 	}
 	// a call's relays go to the node (this server counting as full)
-	p.s.relay.localCap = 0
+	p.s.relay.setLocal(&LocalRelay{Mode: localFallback})
 	k := &Call{id: "test"}
 	x, y := p.s.relay.allocPair(k, true, true, nil)
 	if x.node == nil || y.node == nil || x.peer != y {
@@ -561,14 +561,14 @@ func TestNodes(t *testing.T) {
 	for deadline := time.Now().Add(5 * time.Second); p.s.relay.nodesOnline() == 0 && time.Now().Before(deadline); {
 		time.Sleep(50 * time.Millisecond)
 	}
-	p.s.relay.localCap = 0 // (this server full: only the nodes)
+	p.s.relay.setLocal(&LocalRelay{Mode: localFallback}) // (this server full: only the nodes)
 	if n := p.s.relay.pickNode(0); n != nil && n.id == nid {
 		t.Fatal("a standard plan's call on an edge node")
 	}
 	if n := p.s.relay.pickNode(1); n == nil || n.id != nid {
 		t.Fatal("an edge plan's call not on the edge node")
 	}
-	p.s.relay.localCap = 10
+	p.s.relay.setLocal(&LocalRelay{Mode: localOn, Capacity: 10})
 	// the probe, on this server's UDP relay
 	uc, err := net.DialUDP("udp", nil, p.s.relay.socks[0].local)
 	if err != nil {
@@ -627,7 +627,7 @@ func TestNodes(t *testing.T) {
 	if st, _ := a.do("POST", "/api/admin/nodes/"+nid+"/edit", obj{"name": "edge-1", "region": "LAB", "plans": []int{}}, nil); st != 200 {
 		t.Fatalf("edit %d", st)
 	}
-	p.s.relay.localCap = 0
+	p.s.relay.setLocal(&LocalRelay{Mode: localFallback})
 	if n := p.s.relay.pickNode(0); n == nil {
 		t.Fatal("the node not chosen after its plans changed")
 	}
@@ -687,12 +687,12 @@ func TestRelayPref(t *testing.T) {
 		t.Fatalf("choose: %+v", r)
 	}
 	sel := &nodeSel{level: 0, pref: ids[1]}
-	if n := p.s.relay.pick(sel); n == nil || n.id != ids[1] || sel.missed {
+	if n, _ := p.s.relay.pick(sel); n == nil || n.id != ids[1] || sel.missed {
 		t.Fatal("the choice not used")
 	}
 	// automatic: the nearer by the callee's measurement (this server counted too)
 	sel = &nodeSel{level: 0, rtt: map[string]int{"platform": 40, ids[0]: 9, ids[1]: 30}}
-	if n := p.s.relay.pick(sel); n == nil || n.id != ids[0] {
+	if n, _ := p.s.relay.pick(sel); n == nil || n.id != ids[0] {
 		t.Fatal("automatic: not the nearest")
 	}
 	// back to automatic, the one before and who did it kept

@@ -145,6 +145,14 @@ its load. A call's relays go to a relay server of the billed account's plan: the
 Devices & remote › Relay nodes** in YCode), else the nearest by what the called computer measured (YCode hosts probe
 the relay servers every 10 minutes), then the one with the most room.
 
+The platform relays calls itself too, and is managed like a relay server: **Servers › This server › Edit**. **On**: it
+is chosen like the relay servers; **fallback only**: only when no relay server can take a call (offline, full, not in
+the plan); **off**: never, and a call no relay server can take goes on by hole punching only. It also has the plans
+that may use it, a capacity (allocations, two a call; full, it takes no more) and a region. New calls follow at once;
+the sessions on it keep their relays, and its UDP 3478 stays open for the NAT probe whatever the mode. Until it is set
+there, `--relay-capacity` decides (above 0: on with that capacity; 0: fallback only). With relay servers to carry
+the sessions, fallback only or off keeps the platform's bandwidth for signaling.
+
 A relay server connects to the platform's `/node` over WebSocket, so it works when the platform is behind a WAF
 too. Its own ports (TCP 443, UDP 3478) are reached by devices directly: don't put a relay server behind a WAF. On a
 public IP other than the platform's, its UDP 3478 also answers the computers' NAT probes (the third address, above);
@@ -167,7 +175,7 @@ The same script takes options. Nothing is asked when options are given (CI, Ansi
 # your own certificate
 ... | sudo sh -s -- --public plat.example.com --cert fullchain.pem --key privkey.pem --admin you@example.com
 # more options for `serve`
-... | sudo sh -s -- --domain plat.example.com --serve-args "--signup open --relay-capacity 0"
+... | sudo sh -s -- --domain plat.example.com --serve-args "--signup open --relay-capacity 0"   # (the platform's own relay: fallback only until the console sets it)
 # a relay server
 ... | sudo sh -s -- relay --token ID.SECRET --control wss://plat.example.com/node [--public 203.0.113.7] [--region hk]
 # as a container instead of a service: add --docker (Docker must be installed)

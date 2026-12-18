@@ -183,6 +183,9 @@ func (w *web) adminRegionDelete(q *req) {
 				used = append(used, n.Name)
 			}
 		}
+		if l := st.Settings.LocalRelay; l != nil && l.Region == code { // (this server's own relay, localrelay.go)
+			used = append(used, w.s.keys.Name)
+		}
 		if len(used) > 0 {
 			return false
 		}
