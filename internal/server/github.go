@@ -39,7 +39,9 @@ const (
 	ghBodyMax     = 1 << 20
 )
 
-func githubReady(x Settings) bool { return x.GitHub.On && x.GitHub.ClientID != "" && x.GitHub.Secret != "" }
+func githubReady(x Settings) bool {
+	return x.GitHub.On && x.GitHub.ClientID != "" && x.GitHub.Secret != ""
+}
 
 // ghState: one login with GitHub under way
 type ghState struct {
