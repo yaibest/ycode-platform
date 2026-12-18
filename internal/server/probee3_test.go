@@ -216,6 +216,18 @@ func (p *testPlat) relayServer(public string) *relayT {
 	}()
 	rt.r = <-got
 	p.t.Cleanup(func() { cancel(); <-rt.done })
+	// (onRelay comes before the control connection joins: wait for the join, a slow machine's retry included)
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		p.s.relay.mu.Lock()
+		n := p.s.relay.nodes[id]
+		p.s.relay.mu.Unlock()
+		if n != nil {
+			break
+		}
+		if time.Now().After(end) {
+			p.t.Fatalf("relay server %s did not join", id)
+		}
+	}
 	return rt
 }
 
