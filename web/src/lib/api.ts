@@ -74,16 +74,23 @@ export type UsagePeriod = { start: number; end: number; level: number; used: num
 export type SubRec = { at: number; account: string; level: number; start: number; until: number; source: string; order?: string; by?: string; note?: string; login?: string; by_login?: string }
 export type AccountPlan = { plan: PlanData; plans: Plan[]; history: UsagePeriod[]; subs: SubRec[]; contact: string; pay: boolean; hosts: number }
 export type Stats = { pending: number; paid: number; exhausted: number; relay_nodes: number; nodes: number; clients: number; calls: number; allocs: number; relayed_today: number; enrolled: number; accounts: number }
-export type Call = { call_id: string; start: number; accepted?: number; result: string; end?: number; end_reason?: string; ended_by?: string; caller: string; caller_ip: string; caller_app?: string; callee: string; callee_ip: string; auth: string; relays?: string[]; bill_to?: string; up: number; down: number }
+export type Call = { call_id: string; start: number; accepted?: number; result: string; end?: number; end_reason?: string; ended_by?: string; caller: string; caller_ip: string; caller_app?: string; callee: string; callee_ip: string; auth: string; relays?: string[]; bill_to?: string; up: number; down: number; rounds?: Round[]; p2p?: string; p2p_at?: number; p2p_ms?: number; punch?: string; path?: string }
+export type Round = { n: number; s: string; r: string; ms?: number; path?: string; hard?: string; sock?: number; m?: number; sent?: number[] }
+export type Nat = { udp?: boolean; map?: string; alloc?: string; delta?: number; block?: number[]; filter?: string; open?: boolean; ip_varies?: boolean; lead?: boolean; pub_ip?: string }
+export type PunchStats = {
+  days: number; from: number; cut: boolean; calls: number; accepted: number; punched: number; direct: number; lost: number; timed: number; p50_ms: number; p95_ms: number
+  strategies: { s: string; tried: number; ok: number; p50_ms: number }[]; no_punch: Record<string, number>
+  online: number; profiled: number; udp: number; proven: number; map: Record<string, number>; alloc: Record<string, number>; filter: Record<string, number>; brute_off: boolean; generated: number
+}
 export type AdminDevice = { number: number; name: string; host: string; model: string; serial: string; key_gen: number; enrolled: number; last_seen: number; cert_until: number; owner: string; owner_login: string; disabled: string; frozen_till: number; online: boolean }
-export type AdminAccount = { id: string; login: string; name: string; email: string; created: number; admin: boolean; disabled: string; verified: boolean; pending: boolean; level: number; plan: string; level_until: number; devices: number; terminals: number }
+export type AdminAccount = { id: string; login: string; name: string; email: string; created: number; admin: boolean; disabled: string; verified: boolean; pending: boolean; level: number; plan: string; level_until: number; devices: number; terminals: number; brute_off?: boolean }
 export type Invite = { id: string; created: number; expires: number; left: number; used: number; by: string; note: string; expired: boolean }
 export type Page<T> = { rows: T[]; page: number; size: number; total: number; pages: number; more: boolean; pending?: number }
 export type Audit = { at: number; who: string; who_login: string; what: string; target: string; ip: string }
 export type RelayNode = { id: string; name: string; region?: string; plans?: number[] | null; created: number; disabled?: boolean; last_seen?: number; udp?: string[]; ws?: string; capacity?: number; version?: string; online: boolean; allocs: number; bytes: number; since?: number }
 export type Settings = {
   signup: string; link: string; name: string; url: string; relay_ws: string; relay_udp: string[] | null; serial: number; server_key: string
-  share_needs_owner: boolean; relay_needs_owner: boolean
+  share_needs_owner: boolean; relay_needs_owner: boolean; brute_off?: boolean
   email_verify: boolean; approval: boolean; domains: string[] | null; default_level: number; captcha: boolean; contact: string
   smtp: { host: string; port: number; user: string; from: string; tls: string; has_pass: boolean; ready: boolean }
 }

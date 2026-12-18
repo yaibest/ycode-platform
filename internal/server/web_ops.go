@@ -80,6 +80,8 @@ type online struct {
 	IP    string
 	Since time.Time
 	App   string
+	Nat   json.RawMessage // the last nat_report's profile (nil: none yet)
+	Pub   bool            // its pub_ip proven by a probe's proof
 }
 
 // onlineNode: the node's connection now, if any
@@ -90,7 +92,7 @@ func (s *Server) onlineNode(num uint64) (online, bool) {
 	if c == nil {
 		return online{}, false
 	}
-	return online{IP: c.ip, Since: c.since, App: strings.TrimSpace(c.appName + " " + c.appVer)}, true
+	return online{IP: c.ip, Since: c.since, App: strings.TrimSpace(c.appName + " " + c.appVer), Nat: c.nat, Pub: c.pubSeen}, true
 }
 
 // closeWhere ends the logged-in connections fn picks (after the lock: close writes)

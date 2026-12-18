@@ -170,6 +170,10 @@ func (w *web) adminDevice(q *req) {
 	live := obj(nil)
 	if on {
 		live = obj{"ip": o.IP, "since": o.Since.Unix(), "app": o.App}
+		if len(o.Nat) > 0 {
+			n, _ := natOut(o.Nat)
+			live["nat"], live["pub_proven"] = n, o.Pub
+		}
 	}
 	calls := w.s.recentCalls(strconv.FormatUint(num, 10), 20)
 	if calls == nil {

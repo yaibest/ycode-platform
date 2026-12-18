@@ -361,8 +361,15 @@ Against libnpf 0.9.28's protocol (`docs/protocol/signaling.md`,
   port}` goes on, made again. After 30 s direct the caller's `relay_release` frees both allocations; a lost direct
   path then gets a new pair (`relay_switch{mode: udp}`). The call record has `rounds` (`n`, `s`, `r`, `ms`, `path`,
   at most 32; S2 / S3 / S4's `hard` side, `sock`, `m`, `range`, and the `sent` probes each side reported), `p2p`,
-  `p2p_at`, `punch` (why the rounds stopped; `brute_off`), `relay_off` and the final `path` (`p2p` / `relay`). Not
-  yet: R of allocations on relay servers (they do not report binds).
+  `p2p_at`, `p2p_ms` (from accepted to the first direct path), `punch` (why the rounds stopped; `brute_off`; no round:
+  `no_udp`, `ws_relay`, `deferred:<s>`), `relay_off` and the final `path` (`p2p` / `relay`). The console's
+  **Hole punching** page (`GET /api/admin/punch?days=1|7|30`, `punchstats.go`): of the calls accepted in the
+  period, the share that went direct (of those that punched, and of all), P50 / P95 from accepted to direct
+  (`p2p_ms`; older records are not timed), the direct paths lost later, each strategy's rounds and wins, why the
+  others did not punch, the online connections' NAT profiles (mapping, allocation, filtering, public IP proven),
+  and the brute force switch; it reads the records file's last 2 MB and says when the period goes back further.
+  A device's page shows its profile; a call list's **Path** column the round that won. Not yet: R of allocations
+  on relay servers (they do not report binds).
 - **Relays**: per side allocations made before the `incoming` (the caller's in
   the call's reply); the UDP relay (`RELAY_BIND` with the cookie challenge,
   `kseq` replay protection, the bind rate limit, `RELAY_DATA` headers

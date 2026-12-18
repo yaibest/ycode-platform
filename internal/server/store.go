@@ -279,6 +279,7 @@ type CallRecord struct {
 	RoundsCut bool          `json:"rounds_cut,omitempty"`
 	P2P       string        `json:"p2p,omitempty"`
 	P2PAt     int64         `json:"p2p_at,omitempty"`
+	P2PMs     int64         `json:"p2p_ms,omitempty"` // from accepted to the first direct path (punchstats.go)
 	Punch     string        `json:"punch,omitempty"`
 	RelayOff  int64         `json:"relay_off,omitempty"` // relay_release: both allocations freed (direct for 30 s)
 	Path      string        `json:"path,omitempty"`

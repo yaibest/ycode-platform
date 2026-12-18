@@ -50,3 +50,8 @@ export function day(t?: number) {
   const p = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
 }
+
+// a time in milliseconds: 45 ms, 2.7 s
+export function ms(n: number) {
+  return n < 1000 ? `${Math.round(n)} ms` : `${(n / 1000).toFixed(n < 10000 ? 1 : 0)} s`
+}

@@ -2,13 +2,13 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from 'react-router'
 import {
-  ActivityIcon, BanIcon, CircleDollarSignIcon, CrownIcon, GaugeIcon, HourglassIcon, MailIcon, MonitorIcon, MoreHorizontalIcon,
+  ActivityIcon, BanIcon, ZapIcon, TimerIcon, UnplugIcon, PercentIcon, CircleDollarSignIcon, CrownIcon, GaugeIcon, HourglassIcon, MailIcon, MonitorIcon, MoreHorizontalIcon,
   PlusIcon, SearchIcon, ServerIcon, Trash2Icon, UserCheckIcon, UsersIcon, WifiIcon, GlobeIcon } from 'lucide-react'
 import {
-  get, post, type AdminAccount, type AdminDevice, type Audit, type Call, type Device, type Invite, type Page, type Plan, type PlanData,
+  get, post, type AdminAccount, type AdminDevice, type Audit, type Call, type Device, type Invite, type Nat, type Page, type Plan, type PlanData, type PunchStats,
   type Price, type RelayNode, type Session, type Settings, type Stats, type SubRec, type Terminal, type UsagePeriod,
 } from '@/lib/api'
-import { ago, bytes, date, day, duration, kbps } from '@/lib/format'
+import { ago, bytes, date, day, duration, kbps, ms } from '@/lib/format'
 import { useI18n } from '@/lib/i18n'
 import { Confirm, CopyField, EmptyState, ErrorAlert, OnlineBadge, PageHeader, RowsSkeleton, StatCard, UsageBar, useActionToast } from '@/components/common'
 import { DataTable, FormDrawer, InfoDrawer, Pager, TimeText, Trunc, type Column } from '@/components/data'
@@ -52,10 +52,37 @@ function callColumns(t: (k: string, v?: Record<string, string | number>) => stri
     { key: 'caller', header: t('caller'), cell: c => <><Trunc mono text={c.caller} /><Trunc mono text={c.caller_ip} className="text-muted-foreground" /></> },
     { key: 'callee', header: t('callee'), cell: c => <><Trunc mono text={c.callee} /><Trunc mono text={c.callee_ip} className="text-muted-foreground" /></> },
     { key: 'result', header: t('result'), cell: c => <><Badge variant={c.accepted ? 'secondary' : 'destructive'}>{c.result || '—'}</Badge>{c.end_reason && <div className="pt-1 text-xs text-muted-foreground">{c.end_reason}</div>}</> },
+    { key: 'path', header: t('path'), cell: c => <PathCell c={c} /> },
     { key: 'relay', header: t('relay'), mono: true, cell: c => c.relays?.join(' / ') || '—' },
     { key: 'bytes', header: t('relayed'), mono: true, align: 'right', cell: c => bytes(c.up + c.down) },
     { key: 'dur', header: t('duration'), mono: true, align: 'right', cell: c => c.end && c.accepted ? duration(c.end - c.accepted) : '—' },
   ]
+}
+
+// a call's path: direct (the round that won, its time from accepted) or the relay (the last round tried, why none)
+function PathCell({ c }: { c: Call }) {
+  const { t } = useI18n()
+  if (!c.accepted) return <span className="text-muted-foreground">—</span>
+  const won = c.rounds?.find(r => r.r === 'ok')
+  const last = c.rounds?.[c.rounds.length - 1]
+  const note = won ? `${won.s}${c.p2p_ms ? ` · ${ms(c.p2p_ms)}` : ''}` : last ? `${last.s} ${last.r}` : c.punch || ''
+  return <>
+    <Badge variant={c.p2p_at ? 'default' : 'outline'}>{c.p2p_at ? t('path_p2p') : t('path_relay')}</Badge>
+    {c.p2p_at && c.punch === 'path_lost' && <Badge variant="outline" className="ml-1">{t('p_lost')}</Badge>}
+    {note && <div className="pt-1 font-mono text-xs text-muted-foreground">{note}</div>}
+  </>
+}
+
+// a NAT profile in words: EIM · PRESERVE · ADF, the public IP
+function NatText({ nat, proven }: { nat?: Nat | null; proven?: boolean }) {
+  const { t } = useI18n()
+  if (!nat) return <span className="text-muted-foreground">{t('nat_none')}</span>
+  if (nat.udp === false) return <Badge variant="outline">{t('no_udp')}</Badge>
+  const alloc = nat.alloc === 'SEQUENTIAL' && nat.delta ? `SEQUENTIAL +${nat.delta}` : nat.alloc === 'BLOCK' && nat.block?.length === 2 ? `BLOCK ${nat.block[0]}–${nat.block[1]}` : nat.alloc
+  return <div className="flex flex-col gap-1">
+    <span className="font-mono">{[nat.map || 'UNKNOWN', alloc || 'UNKNOWN', nat.filter || 'UNKNOWN'].join(' · ')}{nat.open ? ' · open' : ''}{nat.lead ? ' · lead' : ''}</span>
+    {nat.pub_ip && <span className="font-mono text-xs text-muted-foreground">{nat.pub_ip}{proven ? ` · ${t('pub_proven')}` : ''}{nat.ip_varies ? ' · ip varies' : ''}</span>}
+  </div>
 }
 
 function CallsTable({ rows }: { rows: Call[] }) {
@@ -140,7 +167,7 @@ export function DeviceDetail() {
   const qc = useQueryClient()
   const act = useActionToast()
   const [why, setWhy] = useState('')
-  const r = useQuery({ queryKey: ['device', num], queryFn: () => get<{ device: AdminDevice; live: { ip: string; since: number; app: string } | null; shares: { locator: string; expires: number; uses: number }[]; calls: Call[] }>(`/admin/devices/${num}`), refetchInterval: 15_000 })
+  const r = useQuery({ queryKey: ['device', num], queryFn: () => get<{ device: AdminDevice; live: { ip: string; since: number; app: string; nat?: Nat; pub_proven?: boolean } | null; shares: { locator: string; expires: number; uses: number }[]; calls: Call[] }>(`/admin/devices/${num}`), refetchInterval: 15_000 })
   const op = (o: string) => act(async () => { await post(`/admin/devices/${num}/${o}`, { why }); qc.invalidateQueries({ queryKey: ['device', num] }) })
   if (r.isPending) return <Skeleton className="h-64" />
   if (!r.data) return <ErrorAlert error={r.error} />
@@ -174,7 +201,7 @@ export function DeviceDetail() {
         <Card>
           <CardHeader><CardTitle>{t('connection')}</CardTitle></CardHeader>
           <CardContent className="flex flex-col gap-6">
-            {r.data.live ? <Kv rows={[[t('ip'), <span className="font-mono">{r.data.live.ip}</span>], [t('since'), date(r.data.live.since)], [t('program'), r.data.live.app || '—']]} />
+            {r.data.live ? <Kv rows={[[t('ip'), <span className="font-mono">{r.data.live.ip}</span>], [t('since'), date(r.data.live.since)], [t('program'), r.data.live.app || '—'], [t('nat'), <NatText nat={r.data.live.nat} proven={r.data.live.pub_proven} />]]} />
               : <Kv rows={[[t('last_seen'), `${date(d.last_seen)} · ${ago(d.last_seen, t)}`]]} />}
             {r.data.shares.length > 0 && <Kv rows={r.data.shares.map(s => [s.locator, `${t('expires')} ${date(s.expires)} · ${t('uses_left')} ${s.uses}`] as [string, string])} />}
           </CardContent>
@@ -441,6 +468,14 @@ export function AccountDetail() {
         </CardContent>
       </Card>
       <AccountGroups id={a.id} groups={r.data.groups ?? []} onDone={refresh} />
+      <Card>
+        <CardContent>
+          <Field orientation="horizontal">
+            <FieldContent><FieldLabel htmlFor="acc-brute">{t('p_brute_acct')}</FieldLabel><FieldDescription>{t('p_brute_acct_p')}</FieldDescription></FieldContent>
+            <Switch id="acc-brute" checked={!a.brute_off} onCheckedChange={v => op(v ? 'brute-on' : 'brute-off')} />
+          </Field>
+        </CardContent>
+      </Card>
     </>
   )
 }
@@ -964,6 +999,85 @@ export function Calls() {
           empty={{ icon: ActivityIcon, title: t('no_calls') }} columns={callColumns(t)} />
         {r.data && r.data.total > 0 && <Pager l={l} total={r.data.total} pages={r.data.pages} />}
       </CardContent></Card>
+    </>
+  )
+}
+
+// ---- hole punching (platform.md PN6, PN7) ----
+
+function CountTable({ title, rows, empty }: { title: string; rows: Record<string, number>; empty?: string }) {
+  const { t } = useI18n()
+  const list = Object.entries(rows).sort((a, b) => b[1] - a[1])
+  return (
+    <div className="min-w-0">
+      <div className="cap pb-2 text-xs text-muted-foreground">{title}</div>
+      {!list.length ? <p className="text-sm text-muted-foreground">—</p> : (
+        <Table><TableBody>{list.map(([k, n]) => <TableRow key={k}><TableCell className="font-mono text-xs"><Trunc mono={!!k} text={k || empty || t('none')} /></TableCell><TableCell className="text-right font-mono tabular-nums">{n}</TableCell></TableRow>)}</TableBody></Table>
+      )}
+    </div>
+  )
+}
+
+const pct = (a: number, b: number) => b ? `${Math.round((a * 100) / b)}%` : '—'
+
+export function Punching() {
+  const { t } = useI18n()
+  const qc = useQueryClient()
+  const act = useActionToast()
+  const [days, setDays] = useState('1')
+  const r = useQuery({ queryKey: ['punch', days], queryFn: () => get<PunchStats>(`/admin/punch?days=${days}`), refetchInterval: 30_000, placeholderData: keepPreviousData })
+  const d = r.data
+  const brute = (on: boolean) => act(async () => { await post('/admin/settings/punch', { brute_off: !on }); qc.invalidateQueries({ queryKey: ['punch'] }) })
+  return (
+    <>
+      <PageHeader eyebrow={t('nav_console')} title={t('punching')} description={t('punching_p')}>
+        <ToggleGroup type="single" variant="outline" value={days} onValueChange={v => v && setDays(v)}>
+          <ToggleGroupItem value="1">{t('p_24h')}</ToggleGroupItem><ToggleGroupItem value="7">{t('p_7d')}</ToggleGroupItem><ToggleGroupItem value="30">{t('p_30d')}</ToggleGroupItem>
+        </ToggleGroup>
+      </PageHeader>
+      <ErrorAlert error={r.error} />
+      {d?.cut && <Alert><HourglassIcon /><AlertDescription>{t('p_cut', { d: date(d.from) })}</AlertDescription></Alert>}
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard label={t('p_direct')} icon={ZapIcon} loading={r.isPending} value={pct(d?.direct ?? 0, d?.punched ?? 0)} hint={t('p_direct_p', { d: d?.direct ?? 0, n: d?.punched ?? 0 })} />
+        <StatCard label={t('p_direct_all')} icon={PercentIcon} loading={r.isPending} value={pct(d?.direct ?? 0, d?.accepted ?? 0)} hint={t('p_direct_all_p', { d: d?.direct ?? 0, n: d?.accepted ?? 0 })} />
+        <StatCard label={t('p_p50')} icon={TimerIcon} loading={r.isPending} value={d?.timed ? ms(d.p50_ms) : '—'} hint={<>{t('p_time_p', { n: d?.timed ?? 0 })} · P95 {d?.timed ? ms(d.p95_ms) : '—'}</>} />
+        <StatCard label={t('p_lost')} icon={UnplugIcon} loading={r.isPending} value={d?.lost ?? 0} hint={t('p_lost_p')} />
+      </div>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <CardHeader><CardTitle>{t('p_strategies')}</CardTitle><CardDescription>{t('p_strategies_p')}</CardDescription></CardHeader>
+          <CardContent>
+            {r.isPending ? <RowsSkeleton /> : !d?.strategies.length ? <EmptyState icon={ZapIcon} title={t('p_none')} /> : (
+              <Table>
+                <TableHeader><TableRow><TableHead>{t('name')}</TableHead><TableHead className="text-right">{t('p_tried')}</TableHead><TableHead className="text-right">{t('p_won')}</TableHead><TableHead className="text-right">{t('p_rate')}</TableHead><TableHead className="text-right">{t('p_ms')}</TableHead></TableRow></TableHeader>
+                <TableBody>{d.strategies.map(x => <TableRow key={x.s}><TableCell className="font-mono">{x.s}</TableCell><TableCell className="text-right font-mono tabular-nums">{x.tried}</TableCell><TableCell className="text-right font-mono tabular-nums">{x.ok}</TableCell><TableCell className="text-right font-mono tabular-nums">{pct(x.ok, x.tried)}</TableCell><TableCell className="text-right font-mono tabular-nums">{x.ok ? ms(x.p50_ms) : '—'}</TableCell></TableRow>)}</TableBody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader><CardTitle>{t('p_nopunch')}</CardTitle><CardDescription>{t('p_nopunch_p')}</CardDescription></CardHeader>
+          <CardContent>{r.isPending ? <RowsSkeleton /> : <CountTable title={t('p_reason')} rows={d?.no_punch ?? {}} empty={t('p_reason_none')} />}</CardContent>
+        </Card>
+      </div>
+      <Card>
+        <CardHeader><CardTitle>{t('p_profiles')}</CardTitle><CardDescription>{t('p_profiles_p', { n: d?.online ?? 0, p: d?.profiled ?? 0, u: d?.udp ?? 0, v: d?.proven ?? 0 })}</CardDescription></CardHeader>
+        <CardContent>
+          {r.isPending ? <RowsSkeleton /> : (
+            <div className="grid gap-6 sm:grid-cols-3">
+              <CountTable title={t('p_map')} rows={d?.map ?? {}} /><CountTable title={t('p_alloc')} rows={d?.alloc ?? {}} /><CountTable title={t('p_filter')} rows={d?.filter ?? {}} />
+            </div>
+          )}
+        </CardContent>
+      </Card>
+      <Card>
+        <CardContent>
+          <Field orientation="horizontal">
+            <FieldContent><FieldLabel htmlFor="p-brute">{t('p_brute')}</FieldLabel><FieldDescription>{t('p_brute_p')}</FieldDescription></FieldContent>
+            <Switch id="p-brute" checked={!d?.brute_off} disabled={!d} onCheckedChange={brute} />
+          </Field>
+        </CardContent>
+      </Card>
     </>
   )
 }

@@ -54,6 +54,7 @@ type Call struct {
 	established bool
 	switches    int
 	start       time.Time
+	acceptedAt  time.Time // (p2p_ms: from here to the first direct path)
 	endedAt     time.Time
 	rec         CallRecord
 	pu          punchState // punch.go
@@ -296,7 +297,8 @@ func (s *Server) answered(k *Call, r *Msg) {
 	k.b.natUDP = udpB
 	s.punchSideSet(k, 1, d.Nat, d.Cand, calleeConn)
 	secure := k.pu.sched.Stop == stopSecure
-	k.rec.Accepted = nowS()
+	k.acceptedAt = time.Now()
+	k.rec.Accepted = k.acceptedAt.Unix()
 	k.rec.Result = "accepted"
 	k.mu.Unlock()
 	s.relay.accepted(k)

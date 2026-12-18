@@ -349,6 +349,9 @@ func (s *Server) punchRound(k *Call, gen int, r *Msg) {
 	for i := 0; i < 2; i++ {
 		if !k.pu.sides[i].nat.UDP || !k.udpOf(i) || s.relay.liveMode(k.alloc[i]) == "ws" {
 			k.pu.sched, _ = k.pu.sched.next(schedEvent{Kind: evWS})
+			if k.rec.Rounds == nil { // (the console's "not punched": why; a round tried later says more)
+				k.rec.Punch = map[bool]string{true: "no_udp", false: "ws_relay"}[!k.pu.sides[i].nat.UDP || !k.udpOf(i)]
+			}
 			k.mu.Unlock()
 			s.logOnce(k, "ws", "call %s: no punching (a side without UDP or on the WS relay)", k.id)
 			return
@@ -859,6 +862,9 @@ func (s *Server) onPunchResult(c *Conn, m *Msg) {
 		first := k.rec.P2PAt == 0
 		if first {
 			k.rec.P2PAt = nowS()
+			if !k.acceptedAt.IsZero() {
+				k.rec.P2PMs = time.Since(k.acceptedAt).Milliseconds()
+			}
 		}
 		if side == 0 { // the caller's peer: the callee's address on the direct path
 			k.rec.P2P = path
