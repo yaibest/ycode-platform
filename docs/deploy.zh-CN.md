@@ -147,6 +147,16 @@ curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/in
 
 `--port`、`--udp-port` 是对外的端口。`--image-tag`、`--image-repo` 换用别的镜像。`--help` 列出全部参数。
 
+## 用 GitHub 登录
+
+在后台“注册 › 登录方式”里复制授权回调地址，在 GitHub 上建一个 OAuth App（Settings › Developer settings ›
+OAuth Apps）填上这个回调，再把它的 Client ID 和一个 Client secret 填回来。用 GitHub 新建的账号遵守注册规则（关闭、
+邀请、开放；邮箱域名；审核；默认套餐）。已有账号可以在“安全”页面绑定 GitHub。
+
+只允许 GitHub：关闭“密码注册”和“密码登录”。关闭密码登录前必须先配置好 GitHub，并且你自己的管理员账号已经绑定
+GitHub，免得把自己锁在外面。之后 YCode 用网页上的认领码登录（添加电脑）。放在反向代理后面时，回调地址由
+`X-Forwarded-Proto` 和 Host 头算出，确认显示的是公网地址。
+
 ## 放在反向代理后面
 
 前面可以是任何一种反向代理：nginx、Caddy、Traefik、HAProxy、WAF、云负载均衡、CDN。平台只要它做到几件事：证书在代理那里，由它在 443 上提供 HTTPS；它用明文 HTTP 把所有请求转给平台的本机端口，包括 WebSocket 升级，即 `/sig`（信令）、`/relay`（WS 中转）、`/node`（中转服务器）。UDP 3478 和 3479 直接到平台，不经过代理。

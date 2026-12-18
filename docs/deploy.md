@@ -188,6 +188,18 @@ The same script takes options. Nothing is asked when options are given (CI, Ansi
 `--port` and `--udp-port` are the public ports. `--image-tag` and `--image-repo` pick other images. `--help` lists
 all the options.
 
+## Logging in with GitHub
+
+In the console, Registration › Ways to log in: copy the authorization callback URL, make an OAuth app on GitHub
+(Settings › Developer settings › OAuth Apps) with it, and paste its Client ID and a client secret. New accounts
+made with GitHub follow the sign-up rules (off, invite, open; the e-mail domains; approval; the default plan).
+Users link GitHub to an existing account under Security.
+
+To allow only GitHub, turn off the sign-up with a password and the login with a password. The second needs GitHub
+set up and linked to your own admin account first, so you cannot lock yourself out. YCode then logs in with a claim
+code from the web page (Add a computer). Behind a proxy, the callback is built from `X-Forwarded-Proto` and the
+Host header: make sure the address shown is the public one.
+
 ## Behind a reverse proxy
 
 Any reverse proxy can be in front: nginx, Caddy, Traefik, HAProxy, a WAF, a cloud load balancer, a CDN. The

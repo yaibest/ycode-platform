@@ -1,16 +1,18 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
+import { toast } from 'sonner'
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts'
 import {
   ActivityIcon, CheckCircle2Icon, ClockIcon, GlobeIcon, XCircleIcon, KeyRoundIcon, LaptopIcon, MonitorIcon, MoreHorizontalIcon, PencilIcon, PlusIcon, QrCodeIcon,
   RefreshCwIcon, ShareIcon, Trash2Icon, WifiIcon,
 } from 'lucide-react'
-import { get, post, useMe, type AccountData, type AccountPlan, type Device, type NodesData, type Session, type Terminal } from '@/lib/api'
+import { get, githubGo, post, useMe, type AccountData, type AccountPlan, type Device, type NodesData, type Session, type Terminal } from '@/lib/api'
 import { ago, bytes, date, day, kbps } from '@/lib/format'
 import { useI18n } from '@/lib/i18n'
 import { Confirm, CopyField, EmptyState, ErrorAlert, OnlineBadge, PageHeader, RowsSkeleton, StatCard, UsageBar, useActionToast } from '@/components/common'
 import { Pricing } from '@/pages/public'
+import { GitHubIcon } from '@/components/brand'
 import { DataTable, FormDrawer, Pager, TimeText, Trunc } from '@/components/data'
 import { useListParams, type Paged } from '@/lib/list'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -417,12 +419,28 @@ export function Security() {
   const terms = useQuery({ queryKey: tl.key, queryFn: () => get<Paged<Terminal>>(tl.url), placeholderData: keepPreviousData })
   const sess = useQuery({ queryKey: sl.key, queryFn: () => get<Paged<Session>>(sl.url), placeholderData: keepPreviousData })
   const refresh = () => { qc.invalidateQueries({ queryKey: ['account'] }); qc.invalidateQueries({ queryKey: ['my-terminals'] }); qc.invalidateQueries({ queryKey: ['my-sessions'] }) }
+  const me = useMe()
+  const u = me.data?.user
+  const auth = me.data?.auth
   const [pw, setPw] = useState({ old: '', nw: '', nw2: '' })
   const change = async (e: FormEvent) => {
     e.preventDefault()
     if (pw.nw !== pw.nw2) { await act(() => Promise.reject(new Error('mismatch'))); return }
-    if (await act(() => post('/account/password', { old: pw.old, new: pw.nw }), t('ok_saved'))) { setPw({ old: '', nw: '', nw2: '' }); refresh() }
+    if (await act(() => post('/account/password', { old: pw.old, new: pw.nw }), t('ok_saved'))) { setPw({ old: '', nw: '', nw2: '' }); refresh(); qc.invalidateQueries({ queryKey: ['me'] }) }
   }
+  // back from GitHub: ?github=linked or ?error=…, said once
+  const [sp, setSp] = useSearchParams()
+  useEffect(() => {
+    const e = sp.get('error'), ok = sp.get('github')
+    if (!e && !ok) return
+    if (ok === 'linked') toast.success(t('github_linked_ok'))
+    else if (e && /^err_[a-z_]+$/.test(e)) toast.error(t(e))
+    setSp({}, { replace: true })
+  }, [sp, setSp, t])
+  const [linking, setLinking] = useState(false)
+  const link = async () => { setLinking(true); if (!await act(() => githubGo('link'))) setLinking(false) }
+  const unlink = async () => { if (await act(() => post('/account/github/unlink'), t('github_unlinked'))) qc.invalidateQueries({ queryKey: ['me'] }) }
+  const canUnlink = !!u?.has_password && !!auth?.password_login
   return (
     <>
       <PageHeader eyebrow={t('nav_security')} title={t('security_t')} description={t('security_p')} />
@@ -461,20 +479,35 @@ export function Security() {
           {sess.data && sess.data.total > 0 && <Pager l={sl} total={sess.data.total} pages={sess.data.pages} />}
         </CardContent>
       </Card>
-      <Card>
-        <CardHeader><CardTitle>{t('password')}</CardTitle><CardDescription>{t('password_p')}</CardDescription></CardHeader>
+      {(auth?.github || u?.github) && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2"><GitHubIcon />GitHub</CardTitle>
+            <CardDescription>{u?.github ? t('github_linked_as', { login: u.github }) : t('github_link_p')}</CardDescription>
+            <CardAction>
+              {u?.github
+                ? <Confirm title={t('github_unlink_t')} description={t('github_unlink_p')} action={t('github_unlink')}
+                    onConfirm={unlink} trigger={<Button variant="outline" size="sm" disabled={!canUnlink}>{t('github_unlink')}</Button>} />
+                : <Button variant="outline" size="sm" disabled={linking} onClick={link}>{linking ? <Spinner data-icon="inline-start" /> : <GitHubIcon data-icon="inline-start" />}{t('github_link')}</Button>}
+            </CardAction>
+          </CardHeader>
+          {u?.github && !canUnlink && <CardContent><p className="text-sm text-muted-foreground">{t('github_only_way')}</p></CardContent>}
+        </Card>
+      )}
+      {auth?.password_login !== false && <Card>
+        <CardHeader><CardTitle>{u?.has_password === false ? t('set_password') : t('password')}</CardTitle><CardDescription>{u?.has_password === false ? t('set_password_p') : t('password_p')}</CardDescription></CardHeader>
         <form onSubmit={change}>
           <CardContent>
             <FieldGroup className="max-w-md">
-              <Field><FieldLabel htmlFor="pw-old">{t('f_old_password')}</FieldLabel><Input id="pw-old" type="password" value={pw.old} onChange={e => setPw({ ...pw, old: e.target.value })} autoComplete="current-password" required /></Field>
+              {u?.has_password !== false && <Field><FieldLabel htmlFor="pw-old">{t('f_old_password')}</FieldLabel><Input id="pw-old" type="password" value={pw.old} onChange={e => setPw({ ...pw, old: e.target.value })} autoComplete="current-password" required /></Field>}
               <Field><FieldLabel htmlFor="pw-new">{t('f_new_password')}</FieldLabel><Input id="pw-new" type="password" value={pw.nw} onChange={e => setPw({ ...pw, nw: e.target.value })} autoComplete="new-password" required minLength={8} /></Field>
               <Field><FieldLabel htmlFor="pw-new2">{t('f_password2')}</FieldLabel><Input id="pw-new2" type="password" value={pw.nw2} onChange={e => setPw({ ...pw, nw2: e.target.value })} autoComplete="new-password" required minLength={8} />
                 <FieldDescription>{t('pw_change_hint')}</FieldDescription></Field>
             </FieldGroup>
           </CardContent>
-          <CardFooter className="pt-6"><Button type="submit">{t('change_password')}</Button></CardFooter>
+          <CardFooter className="pt-6"><Button type="submit">{u?.has_password === false ? t('set_password') : t('change_password')}</Button></CardFooter>
         </form>
-      </Card>
+      </Card>}
     </>
   )
 }

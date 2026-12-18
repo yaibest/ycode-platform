@@ -408,7 +408,7 @@ export function AccountDetail() {
   const { account: a, self } = r.data
   return (
     <>
-      <PageHeader eyebrow={`${t('accounts')} · ${a.id}`} title={a.name} description={<span className="font-mono">{a.login}{a.email ? ` · ${a.email}` : ''}</span>}>
+      <PageHeader eyebrow={`${t('accounts')} · ${a.id}`} title={a.name} description={<span className="font-mono">{a.login}{a.email ? ` · ${a.email}` : ''}{a.github ? ` · GitHub @${a.github}` : ''}</span>}>
         {a.pending && <><Button onClick={() => op('approve')}><UserCheckIcon data-icon="inline-start" />{t('approve')}</Button>
           <Confirm title={t('reject_t')} description={t('reject_p')} action={t('reject')} onConfirm={() => op('reject')} trigger={<Button variant="destructive">{t('reject')}</Button>} /></>}
         {plans.data && <SubscriptionDialog id={a.id} plan={r.data.plan} plans={plans.data.plans} plansFor={r.data.plans_for ?? []} onDone={refresh} />}
@@ -1165,9 +1165,11 @@ export function RegistrationSettings() {
   const [s, setS] = useState({ signup: 'invite', email_verify: false, approval: false, domains: '', default_level: '0', captcha: false, contact: '' })
   const [smtp, setSmtp] = useState({ host: '', port: '', user: '', pass: '', from: '', tls: 'starttls' })
   const [testTo, setTestTo] = useState('')
+  const [au, setAu] = useState({ github_on: false, client_id: '', secret: '', password_login_off: false, password_signup_off: false })
   useEffect(() => {
     const d = r.data
     if (!d) return
+    setAu({ github_on: d.github.on, client_id: d.github.client_id, secret: '', password_login_off: d.password_login_off, password_signup_off: d.password_signup_off })
     setS({ signup: d.signup, email_verify: d.email_verify, approval: d.approval, domains: (d.domains ?? []).join('\n'), default_level: String(d.default_level), captcha: d.captcha, contact: d.contact })
     setSmtp({ host: d.smtp.host, port: d.smtp.port ? String(d.smtp.port) : '', user: d.smtp.user, pass: '', from: d.smtp.from, tls: d.smtp.tls || 'starttls' })
   }, [r.data])
@@ -1181,12 +1183,59 @@ export function RegistrationSettings() {
     if (await act(() => post('/admin/settings/smtp', { ...smtp, port: Number(smtp.port) || 0 }), t('ok_saved'))) refresh()
   }
   const test = () => act(() => post('/admin/settings/smtp/test', { to: testTo }), t('test_sent'))
+  const saveAuth = async (e: FormEvent) => {
+    e.preventDefault()
+    if (await act(() => post('/admin/settings/auth', au), t('ok_saved'))) refresh()
+  }
   if (r.isPending) return <Skeleton className="h-64" />
   if (!r.data) return <ErrorAlert error={r.error} />
   const mail = r.data.smtp.ready
+  const gh = r.data.github
+  const ghWillBeReady = au.github_on && !!au.client_id && (gh.has_secret || !!au.secret)
   return (
     <>
       <PageHeader eyebrow={t('nav_console')} title={t('registration')} description={t('registration_p')} />
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('login_methods')}</CardTitle><CardDescription>{t('login_methods_p')}</CardDescription>
+          <CardAction><Badge variant={gh.ready ? 'secondary' : 'outline'}>GitHub · {gh.ready ? t('configured') : t('not_configured')}</Badge></CardAction>
+        </CardHeader>
+        <form onSubmit={saveAuth}>
+          <CardContent>
+            <FieldGroup>
+              <Field orientation="horizontal">
+                <FieldContent><FieldLabel htmlFor="au-gh">{t('github_login')}</FieldLabel><FieldDescription>{t('github_login_p')}</FieldDescription></FieldContent>
+                <Switch id="au-gh" checked={au.github_on} onCheckedChange={v => setAu({ ...au, github_on: v })} />
+              </Field>
+              <Field>
+                <FieldLabel>{t('github_callback')}</FieldLabel>
+                <CopyField value={gh.callback} />
+                <FieldDescription>{t('github_callback_p')}</FieldDescription>
+              </Field>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field><FieldLabel htmlFor="au-cid">Client ID</FieldLabel><Input id="au-cid" value={au.client_id} onChange={e => setAu({ ...au, client_id: e.target.value })} autoComplete="off" className="font-mono" /></Field>
+                <Field><FieldLabel htmlFor="au-sec">Client secret</FieldLabel><Input id="au-sec" type="password" value={au.secret} onChange={e => setAu({ ...au, secret: e.target.value })} autoComplete="new-password" placeholder={gh.has_secret ? '••••••••' : ''} />
+                  {gh.has_secret && <FieldDescription>{t('keep_pass')}</FieldDescription>}</Field>
+              </div>
+              <FieldSeparator />
+              <Field orientation="horizontal">
+                <FieldContent><FieldLabel htmlFor="au-pws">{t('password_signup')}</FieldLabel><FieldDescription>{t('password_signup_p')}</FieldDescription></FieldContent>
+                <Switch id="au-pws" checked={!au.password_signup_off} onCheckedChange={v => setAu({ ...au, password_signup_off: !v })} />
+              </Field>
+              <Field orientation="horizontal" data-disabled={(!ghWillBeReady || !r.data.self_github) && !au.password_login_off || undefined}>
+                <FieldContent>
+                  <FieldLabel htmlFor="au-pwl">{t('password_login')}</FieldLabel>
+                  <FieldDescription>{!ghWillBeReady ? t('password_login_needs_gh') : !r.data.self_github ? t('password_login_link_first') : t('password_login_p')}</FieldDescription>
+                </FieldContent>
+                <Switch id="au-pwl" checked={!au.password_login_off} disabled={(!ghWillBeReady || !r.data.self_github) && !au.password_login_off}
+                  onCheckedChange={v => setAu({ ...au, password_login_off: !v })} />
+              </Field>
+              {au.password_login_off && au.password_signup_off && <Alert><AlertTitle>{t('github_only_t')}</AlertTitle><AlertDescription>{t('github_only_p')}</AlertDescription></Alert>}
+            </FieldGroup>
+          </CardContent>
+          <CardFooter className="pt-6"><Button type="submit">{t('save')}</Button></CardFooter>
+        </form>
+      </Card>
       <Card>
         <CardHeader><CardTitle>{t('signup_rules')}</CardTitle><CardDescription>{t('signup_rules_p')}</CardDescription></CardHeader>
         <form onSubmit={save}>

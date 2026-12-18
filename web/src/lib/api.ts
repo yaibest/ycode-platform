@@ -34,7 +34,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 export const get = <T,>(path: string) => call<T>('GET', path)
 export const post = <T = { ok: boolean },>(path: string, body?: unknown) => call<T>('POST', path, body)
 
-export type User = { id: string; login: string; name: string; email: string; admin: boolean; fresh: boolean }
+export type User = { id: string; login: string; name: string; email: string; admin: boolean; fresh: boolean; github: string; has_password: boolean }
 export type Me = {
   platform: { name: string; link: string }
   signup: 'off' | 'invite' | 'open'
@@ -47,7 +47,11 @@ export type Me = {
   captcha_login: boolean
   domains: string[] | null
   contact: string
+  auth: { password_login: boolean; password_signup: boolean; github: boolean }
 }
+
+/** whether anyone can sign up here now (the sign-up open or by invite, and a way to: the form or GitHub) */
+export const canSignup = (me?: Me) => !!me && me.signup !== 'off' && (me.auth.password_signup || me.auth.github)
 
 export function useMe() {
   return useQuery({
@@ -83,7 +87,7 @@ export type PunchStats = {
   online: number; profiled: number; udp: number; proven: number; map: Record<string, number>; alloc: Record<string, number>; filter: Record<string, number>; brute_off: boolean; generated: number
 }
 export type AdminDevice = { number: number; name: string; host: string; model: string; serial: string; key_gen: number; enrolled: number; last_seen: number; cert_until: number; owner: string; owner_login: string; disabled: string; frozen_till: number; online: boolean }
-export type AdminAccount = { id: string; login: string; name: string; email: string; created: number; admin: boolean; disabled: string; verified: boolean; pending: boolean; level: number; plan: string; level_until: number; devices: number; terminals: number; brute_off?: boolean }
+export type AdminAccount = { id: string; login: string; name: string; email: string; created: number; admin: boolean; disabled: string; verified: boolean; pending: boolean; level: number; plan: string; level_until: number; devices: number; terminals: number; brute_off?: boolean; github?: string }
 export type Invite = { id: string; created: number; expires: number; left: number; used: number; by: string; note: string; expired: boolean }
 export type Page<T> = { rows: T[]; page: number; size: number; total: number; pages: number; more: boolean; pending?: number }
 export type Audit = { at: number; who: string; who_login: string; what: string; target: string; ip: string }
@@ -93,6 +97,14 @@ export type Settings = {
   share_needs_owner: boolean; relay_needs_owner: boolean; brute_off?: boolean
   email_verify: boolean; approval: boolean; domains: string[] | null; default_level: number; captcha: boolean; contact: string
   smtp: { host: string; port: number; user: string; from: string; tls: string; has_pass: boolean; ready: boolean }
+  github: { on: boolean; client_id: string; has_secret: boolean; ready: boolean; callback: string }
+  password_login_off: boolean; password_signup_off: boolean; self_github: string
+}
+
+/** to GitHub: log in (or sign up, with an invite) or link it to the account logged in */
+export async function githubGo(mode: 'login' | 'link', opts: { invite?: string; next?: string } = {}) {
+  const r = await post<{ url: string }>('/auth/github/start', { mode, ...opts })
+  window.location.assign(r.url)
 }
 export type NodeView = { id: string; name: string; region?: string; region_en?: string; region_zh?: string; in_plan: boolean; online: boolean; load: number; probe?: string }
 export type ProbeResult = { id: string; rtt_ms: number; loss: number }

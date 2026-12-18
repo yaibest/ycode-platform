@@ -2,17 +2,17 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router'
 import { ArrowRightIcon, CheckIcon, LockIcon, MailCheckIcon, ServerIcon, ShieldCheckIcon, TerminalIcon } from 'lucide-react'
-import { ApiError, get, post, setCsrf, useMe, type Plan } from '@/lib/api'
+import { ApiError, canSignup, get, githubGo, post, setCsrf, useMe, type Plan } from '@/lib/api'
 import { bytes, kbps, price } from '@/lib/format'
 import { useI18n } from '@/lib/i18n'
 import { solvePow } from '@/lib/pow'
-import { Brand } from '@/components/brand'
+import { Brand, GitHubIcon } from '@/components/brand'
 import { CopyField, useErrText } from '@/components/common'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSeparator } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
@@ -39,7 +39,7 @@ function TopBar() {
           {me.data?.user ? <Button asChild size="sm"><Link to="/app">{t('open_app')}<ArrowRightIcon data-icon="inline-end" /></Link></Button> : (
             <>
               <Button asChild variant="ghost" size="sm"><Link to="/login">{t('login')}</Link></Button>
-              {me.data && me.data.signup !== 'off' && <Button asChild size="sm"><Link to="/signup">{t('signup')}</Link></Button>}
+              {canSignup(me.data) && <Button asChild size="sm"><Link to="/signup">{t('signup')}</Link></Button>}
             </>
           )}
         </div>
@@ -106,7 +106,7 @@ export function Landing() {
               {me.data?.user
                 ? <Button asChild size="lg"><Link to="/app">{t('open_app')}<ArrowRightIcon data-icon="inline-end" /></Link></Button>
                 : <>
-                    {me.data && me.data.signup !== 'off' && <Button asChild size="lg"><Link to="/signup">{t('get_started')}<ArrowRightIcon data-icon="inline-end" /></Link></Button>}
+                    {canSignup(me.data) && <Button asChild size="lg"><Link to="/signup">{t('get_started')}<ArrowRightIcon data-icon="inline-end" /></Link></Button>}
                     <Button asChild size="lg" variant="outline"><Link to="/login">{t('login')}</Link></Button>
                   </>}
             </div>
@@ -209,6 +209,33 @@ function SubmitButton({ busy, children }: { busy: boolean; children: ReactNode }
 
 function safeNext(n: string | null) { return n && n.startsWith('/') && !n.startsWith('//') ? n : '/app' }
 
+/** "Continue with GitHub": to GitHub and back (log in, or sign up by the platform's rules; an invite carried) */
+function GitHubButton({ invite, next }: { invite?: string; next?: string }) {
+  const { t } = useI18n()
+  const f = useSubmit()
+  return (
+    <>
+      <FormError text={f.error} />
+      <Button type="button" variant="outline" className="w-full" disabled={f.busy} onClick={() => f.run(() => githubGo('login', { invite, next }))}>
+        {f.busy ? <Spinner data-icon="inline-start" /> : <GitHubIcon data-icon="inline-start" />}{t('github_continue')}
+      </Button>
+    </>
+  )
+}
+
+function OrSeparator() {
+  const { t } = useI18n()
+  return <FieldSeparator className="*:data-[slot=field-separator-content]:bg-card">{t('or')}</FieldSeparator>
+}
+
+/** ?error= from the way back from GitHub, translated (a key only) */
+function useBackError() {
+  const { t } = useI18n()
+  const [sp] = useSearchParams()
+  const e = sp.get('error') ?? ''
+  return /^err_[a-z_]+$/.test(e) ? t(e) : ''
+}
+
 export function Login() {
   const { t } = useI18n()
   const me = useMe()
@@ -221,6 +248,9 @@ export function Login() {
   const [pw, setPw] = useState('')
   const [unverified, setUnverified] = useState(false)
   const f = useSubmit()
+  const backErr = useBackError()
+  const auth = me.data?.auth
+  const pwOn = !auth || auth.password_login
   if (me.data?.user && !reauth) return <Navigate to={next} replace />
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -241,8 +271,14 @@ export function Login() {
   }
   return (
     <AuthLayout title={reauth ? t('reauth_t') : t('login_t')} description={reauth ? t('reauth_p') : t('login_p')}
-      footer={me.data && me.data.signup !== 'off' && <>{t('no_account')} <Link className="text-foreground underline underline-offset-4" to="/signup">{t('signup')}</Link></>}>
-      <form onSubmit={submit}>
+      footer={canSignup(me.data) && <>{t('no_account')} <Link className="text-foreground underline underline-offset-4" to="/signup">{t('signup')}</Link></>}>
+      <FieldGroup>
+        {backErr && !f.error && <FormError text={backErr} />}
+        {auth?.github && <GitHubButton next={next} />}
+        {auth?.github && pwOn && <OrSeparator />}
+        {!pwOn && !auth?.github && <p className="text-sm text-muted-foreground">{t('no_login_way')}</p>}
+      </FieldGroup>
+      {pwOn && <form onSubmit={submit} className={auth?.github ? 'mt-6' : undefined}>
         <FieldGroup>
           <FormError text={f.error} />
           {unverified && <ResendVerify login={login} />}
@@ -260,7 +296,7 @@ export function Login() {
           {me.data?.captcha_login && <FieldDescription className="flex items-center gap-1.5"><LockIcon className="size-3.5" />{t('captcha_note')}</FieldDescription>}
           <SubmitButton busy={f.busy}>{t('login')}</SubmitButton>
         </FieldGroup>
-      </form>
+      </form>}
     </AuthLayout>
   )
 }
@@ -299,7 +335,10 @@ export function Signup() {
   const mode = me.data?.signup
   const inv = useQuery({ queryKey: ['invite', invite], queryFn: () => get<{ valid: boolean }>(`/invite?code=${encodeURIComponent(invite)}`), enabled: mode === 'invite' && !!invite })
   const set = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement>) => setV({ ...v, [k]: e.target.value })
-  const open = mode === 'open' || (mode === 'invite' && inv.data?.valid)
+  const allowed = mode === 'open' || (mode === 'invite' && inv.data?.valid)
+  const auth = me.data?.auth
+  const open = allowed && auth?.password_signup !== false
+  const gh = allowed && !!auth?.github
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (v.password !== v.password2) { f.setError(t('err_pw_mismatch')); return }
@@ -320,10 +359,14 @@ export function Signup() {
       <Button asChild variant="outline" className="w-full"><Link to="/login">{t('back_login')}</Link></Button>
     </AuthLayout>
   )
-  const desc = mode === 'off' ? t('signup_closed') : mode === 'invite' && !inv.data?.valid ? (invite && inv.isPending ? '' : t('signup_need_invite')) : mode === 'invite' ? t('signup_invited') : t('signup_open_desc')
+  const desc = mode === 'off' || (allowed && !open && !gh) ? t('signup_closed') : mode === 'invite' && !inv.data?.valid ? (invite && inv.isPending ? '' : t('signup_need_invite')) : mode === 'invite' ? t('signup_invited') : !open ? t('signup_github_desc') : t('signup_open_desc')
   return (
     <AuthLayout title={t('signup_t')} description={desc}
       footer={<>{t('have_account')} <Link className="text-foreground underline underline-offset-4" to="/login">{t('login')}</Link></>}>
+      {gh && <FieldGroup className={open ? 'mb-6' : undefined}>
+        <GitHubButton invite={invite || undefined} />
+        {open && <OrSeparator />}
+      </FieldGroup>}
       {open ? (
         <form onSubmit={submit}>
           <FieldGroup>
@@ -356,7 +399,7 @@ export function Signup() {
             <SubmitButton busy={f.busy}>{f.busy && me.data?.captcha_signup ? t('checking') : t('signup')}</SubmitButton>
           </FieldGroup>
         </form>
-      ) : <Button asChild variant="outline" className="w-full"><Link to="/login">{t('back_login')}</Link></Button>}
+      ) : !gh && <Button asChild variant="outline" className="w-full"><Link to="/login">{t('back_login')}</Link></Button>}
     </AuthLayout>
   )
 }

@@ -169,6 +169,10 @@ func (w *web) resetRequest(q *req) {
 	if !q.body(&d) || !w.powOK(q, w.s.settings().Captcha, d.Pow) {
 		return
 	}
+	if w.s.settings().PasswordOff {
+		q.fail(http.StatusForbidden, "err_password_off")
+		return
+	}
 	if !mailReady(w.s.settings().SMTP) {
 		q.fail(http.StatusServiceUnavailable, "err_mail_off")
 		return

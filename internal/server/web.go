@@ -40,6 +40,7 @@ var (
 type web struct {
 	s    *Server
 	dist fs.FS
+	gh   ghStates // logins with GitHub under way (github.go)
 }
 
 // req is one API request's context
@@ -100,6 +101,7 @@ func (w *web) routes(mux *http.ServeMux) {
 	w.regionRoutes(h)
 	w.groupRoutes(h)
 	w.nodeRoutes(h)
+	w.githubRoutes(h)
 	mux.Handle("/api/", w.headers(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		jsonErr(rw, http.StatusNotFound, "err_not_found")
 	})))

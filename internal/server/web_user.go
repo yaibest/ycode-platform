@@ -18,16 +18,20 @@ type meUser struct {
 	Email string `json:"email"`
 	Admin bool   `json:"admin"`
 	Fresh bool   `json:"fresh"` // logged in recently enough for the console
+	// its GitHub login ("" none linked), whether it has a password
+	GitHub      string `json:"github"`
+	HasPassword bool   `json:"has_password"`
 }
 
 func (w *web) me(q *req) {
 	x := w.s.settings()
 	out := obj{"platform": obj{"name": w.s.keys.Name, "link": w.platformLink()}, "signup": w.signupMode(), "user": nil, "csrf": "",
 		"email_wanted": emailWanted(x), "email_verify": x.EmailVerify && mailReady(x.SMTP), "reset": mailReady(x.SMTP),
-		"captcha_signup": x.Captcha, "captcha_login": w.s.pow.needed(q.ip()), "domains": x.Domains, "contact": x.Contact}
+		"captcha_signup": x.Captcha, "captcha_login": w.s.pow.needed(q.ip()), "domains": x.Domains, "contact": x.Contact,
+		"auth": obj{"password_login": !x.PasswordOff, "password_signup": !x.PasswordSignOff, "github": githubReady(x)}}
 	if q.in() {
 		out["user"] = meUser{ID: q.acct.ID, Login: q.acct.Login, Name: q.acct.Name, Email: q.acct.Email, Admin: q.acct.Admin,
-			Fresh: nowS()-q.sess.Created < int64(adminFresh.Seconds())}
+			Fresh: nowS()-q.sess.Created < int64(adminFresh.Seconds()), GitHub: q.acct.GitHubLogin, HasPassword: q.acct.PwHash != ""}
 		out["csrf"] = q.sess.CSRF
 	}
 	q.ok(out)
@@ -39,6 +43,10 @@ func (w *web) login(q *req) {
 		Pow             *powIn `json:"pow"`
 	}
 	if !q.body(&d) {
+		return
+	}
+	if w.s.settings().PasswordOff {
+		q.fail(http.StatusForbidden, "err_password_off")
 		return
 	}
 	login := strings.TrimSpace(d.Login)
@@ -116,6 +124,10 @@ func (w *web) signup(q *req) {
 		q.fail(http.StatusForbidden, "err_signup_off")
 		return
 	}
+	if x.PasswordSignOff { // (GitHub's sign-up only)
+		q.fail(http.StatusForbidden, "err_password_signup_off")
+		return
+	}
 	if !w.s.lim.allow("websignup-ip:"+q.ip(), webSignupPerIP) {
 		q.fail(http.StatusTooManyRequests, "err_rate")
 		return
@@ -185,16 +197,7 @@ func (w *web) signup(q *req) {
 		return
 	}
 	verify := x.EmailVerify && mailReady(x.SMTP)
-	w.s.store.Do(func(st *State) bool { // (its starting state: approval, the default plan)
-		if a := st.Accounts[id]; a != nil {
-			a.Pending = x.Approval
-			if x.DefaultLevel > 0 && st.Plans[strconv.Itoa(x.DefaultLevel)] != nil {
-				a.Level, a.LevelStart = x.DefaultLevel, nowS()
-				st.SubLog = appendSub(st.SubLog, SubRec{At: nowS(), Acct: id, Level: x.DefaultLevel, Start: nowS(), Source: "signup"})
-			}
-		}
-		return true
-	})
+	w.s.store.Do(func(st *State) bool { newcomer(st, id, x); return true })
 	w.s.logf("web: account %s signed up (%s)", id, mode)
 	if verify {
 		if err := w.s.mailLink("verify", id, w.base(q), langOf(q.r)); err != nil {
@@ -209,6 +212,17 @@ func (w *web) signup(q *req) {
 	}
 	csrf := w.startSession(q, id)
 	q.ok(obj{"csrf": csrf})
+}
+
+// newcomer: a new account's starting state (approval, the default plan; under the store's lock)
+func newcomer(st *State, id string, x Settings) {
+	if a := st.Accounts[id]; a != nil {
+		a.Pending = x.Approval
+		if x.DefaultLevel > 0 && st.Plans[strconv.Itoa(x.DefaultLevel)] != nil {
+			a.Level, a.LevelStart = x.DefaultLevel, nowS()
+			st.SubLog = appendSub(st.SubLog, SubRec{At: nowS(), Acct: id, Level: x.DefaultLevel, Start: nowS(), Source: "signup"})
+		}
+	}
 }
 
 // ---- the account ----
@@ -416,7 +430,7 @@ func (w *web) password(q *req) {
 	if !q.body(&d) {
 		return
 	}
-	if !checkPassword(q.acct.PwHash, d.Old) {
+	if q.acct.PwHash != "" && !checkPassword(q.acct.PwHash, d.Old) { // (none yet, made by GitHub: its first one)
 		q.fail(http.StatusForbidden, "err_old_pw")
 		return
 	}

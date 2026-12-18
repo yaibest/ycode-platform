@@ -75,6 +75,18 @@ type Settings struct {
 	BruteOff bool `json:"brute_off,omitempty"`
 	// LocalRelay: this server's own relay as the console set it (localrelay.go; nil: from --relay-capacity)
 	LocalRelay *LocalRelay `json:"local_relay,omitempty"`
+	// the ways to log in and sign up (github.go): GitHub, and the password's own sign-up form and login (off: only
+	// GitHub; the claim codes of the web page still log YCode in)
+	GitHub          GitHubConf `json:"github"`
+	PasswordSignOff bool       `json:"password_signup_off,omitempty"`
+	PasswordOff     bool       `json:"password_login_off,omitempty"`
+}
+
+// GitHubConf: a GitHub OAuth app (its callback: <site>/api/auth/github/callback)
+type GitHubConf struct {
+	On       bool   `json:"on,omitempty"`
+	ClientID string `json:"client_id,omitempty"`
+	Secret   string `json:"secret,omitempty"`
 }
 
 // LocalRelay: how this server's own relay takes new calls (localrelay.go)
@@ -141,17 +153,20 @@ type NodeRec struct {
 }
 
 type AccountRec struct {
-	ID        string            `json:"id"`
-	Login     string            `json:"login"`
-	Name      string            `json:"name"`
-	PwHash    string            `json:"pw_hash"`
-	Created   int64             `json:"created"`
-	Terminals map[string]string `json:"terminals"`          // key fingerprint (decimal) -> its login's lid (base64url)
-	Admin     bool              `json:"admin,omitempty"`    // may use the console (/admin)
-	Disabled  string            `json:"disabled,omitempty"` // a reason: refused at every login
-	Email     string            `json:"email,omitempty"`
-	Verified  bool              `json:"verified,omitempty"` // its e-mail confirmed
-	Pending   bool              `json:"pending,omitempty"`  // waits for the operator's approval (refused at login)
+	ID     string `json:"id"`
+	Login  string `json:"login"`
+	Name   string `json:"name"`
+	PwHash string `json:"pw_hash"` // "" none (made by GitHub): no password login
+	// its GitHub account (github.go): the user's id (decimal; what is matched) and login (shown)
+	GitHubID    string            `json:"github_id,omitempty"`
+	GitHubLogin string            `json:"github_login,omitempty"`
+	Created     int64             `json:"created"`
+	Terminals   map[string]string `json:"terminals"`          // key fingerprint (decimal) -> its login's lid (base64url)
+	Admin       bool              `json:"admin,omitempty"`    // may use the console (/admin)
+	Disabled    string            `json:"disabled,omitempty"` // a reason: refused at every login
+	Email       string            `json:"email,omitempty"`
+	Verified    bool              `json:"verified,omitempty"` // its e-mail confirmed
+	Pending     bool              `json:"pending,omitempty"`  // waits for the operator's approval (refused at login)
 	// its subscription (plans.go): the level until then (0 for ever), from when its periods count
 	Level      int   `json:"level,omitempty"`
 	LevelUntil int64 `json:"level_until,omitempty"`

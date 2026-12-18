@@ -233,13 +233,14 @@ type adminAcct struct {
 	Devices    int    `json:"devices"`
 	Terminals  int    `json:"terminals"`
 	BruteOff   bool   `json:"brute_off"`
+	GitHub     string `json:"github"`
 }
 
 func acctOf(st *State, a *AccountRec, devices int) adminAcct {
 	p, _ := planOf(st, a, nowS())
 	return adminAcct{ID: a.ID, Login: a.Login, Name: a.Name, Email: a.Email, Created: a.Created, Admin: a.Admin, Disabled: a.Disabled,
 		Verified: a.Verified, Pending: a.Pending, Level: p.Level, PlanName: p.Name, LevelUntil: a.LevelUntil, Devices: devices, Terminals: len(a.Terminals),
-		BruteOff: a.BruteOff}
+		BruteOff: a.BruteOff, GitHub: a.GitHubLogin}
 }
 
 func (w *web) adminAccounts(q *req) {
@@ -255,7 +256,7 @@ func (w *web) adminAccounts(q *req) {
 		}
 		for _, a := range st.Accounts {
 			if f != "" && !strings.Contains(strings.ToLower(a.Login), f) && !strings.Contains(strings.ToLower(a.Name), f) &&
-				!strings.Contains(strings.ToLower(a.Email), f) && a.ID != f {
+				!strings.Contains(strings.ToLower(a.Email), f) && !strings.Contains(strings.ToLower(a.GitHubLogin), f) && a.ID != f {
 				continue
 			}
 			if status == "pending" && !a.Pending || status == "disabled" && a.Disabled == "" || status == "admin" && !a.Admin ||
@@ -525,7 +526,10 @@ func (w *web) adminSettings(q *req) {
 		"relay_udp": k.RelayUDP, "serial": k.ListSerial, "server_key": b64key(k.ServerPub()),
 		"share_needs_owner": w.s.cfg.ShareNeedsOwner, "relay_needs_owner": w.s.cfg.RelayNeedsOwner,
 		"email_verify": x.EmailVerify, "approval": x.Approval, "domains": x.Domains, "default_level": x.DefaultLevel,
-		"captcha": x.Captcha, "contact": x.Contact, "smtp": smtp, "brute_off": x.BruteOff})
+		"captcha": x.Captcha, "contact": x.Contact, "smtp": smtp, "brute_off": x.BruteOff,
+		"github": obj{"on": x.GitHub.On, "client_id": x.GitHub.ClientID, "has_secret": x.GitHub.Secret != "", "ready": githubReady(x),
+			"callback": w.base(q) + ghCallbackURL},
+		"password_login_off": x.PasswordOff, "password_signup_off": x.PasswordSignOff, "self_github": q.acct.GitHubLogin})
 }
 
 // adminPunchSettings: brute-force punching (S3, S4) for the whole platform (design PN6)

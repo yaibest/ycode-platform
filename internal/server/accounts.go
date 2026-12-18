@@ -55,12 +55,27 @@ func okLogin(l string) bool {
 
 // newAccount adds one to st (under the store's lock); its id
 func newAccount(st *State, login, name, email, password string, admin bool) (string, error) {
+	if len(password) < 8 {
+		return "", errPwShort
+	}
+	return makeAccount(st, login, name, email, hashPassword(password), admin)
+}
+
+// loginTaken: an account has that login (any case)
+func loginTaken(st *State, login string) bool {
+	for _, a := range st.Accounts {
+		if strings.EqualFold(a.Login, login) {
+			return true
+		}
+	}
+	return false
+}
+
+// makeAccount: newAccount with the password's hash ("" none: an account made by GitHub)
+func makeAccount(st *State, login, name, email, pwHash string, admin bool) (string, error) {
 	login = strings.TrimSpace(login)
 	if !okLogin(login) {
 		return "", errLoginBad
-	}
-	if len(password) < 8 {
-		return "", errPwShort
 	}
 	for _, a := range st.Accounts {
 		if strings.EqualFold(a.Login, login) {
@@ -88,7 +103,7 @@ func newAccount(st *State, login, name, email, password string, admin bool) (str
 		}
 	}
 	st.Accounts[id] = &AccountRec{ID: id, Login: login, Name: clip(name, 64), Email: clip(strings.TrimSpace(email), 128),
-		PwHash: hashPassword(password), Created: nowS(), Terminals: map[string]string{}, Admin: admin}
+		PwHash: pwHash, Created: nowS(), Terminals: map[string]string{}, Admin: admin}
 	return id, nil
 }
 
@@ -258,6 +273,10 @@ func (s *Server) onAccountLogin(c *Conn, m *Msg) {
 			return
 		}
 	} else {
+		if s.settings().PasswordOff { // (only GitHub on the web: YCode logs in with a claim code from there)
+			c.fail(m, "unauthenticated", "password_off")
+			return
+		}
 		if !s.lim.allow("login:"+strings.ToLower(d.Login), loginPerAccount) {
 			c.fail(m, "rate_limited", "credentials")
 			return
