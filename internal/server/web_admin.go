@@ -266,7 +266,12 @@ func (w *web) adminAccounts(q *req) {
 		}
 		return false
 	})
-	sort.Slice(all, func(i, j int) bool { return all[i].Created > all[j].Created })
+	sort.Slice(all, func(i, j int) bool { // (newest first; the same second by login: a stable order across pages)
+		if all[i].Created != all[j].Created {
+			return all[i].Created > all[j].Created
+		}
+		return all[i].Login < all[j].Login
+	})
 	pending := 0
 	w.s.store.Do(func(st *State) bool {
 		for _, a := range st.Accounts {

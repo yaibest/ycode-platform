@@ -11,6 +11,7 @@ import {
 import { ago, bytes, date, day, duration, kbps, ms } from '@/lib/format'
 import { useI18n } from '@/lib/i18n'
 import { Confirm, CopyField, EmptyState, ErrorAlert, OnlineBadge, PageHeader, RowsSkeleton, StatCard, UsageBar, useActionToast } from '@/components/common'
+import { AccountPicker } from '@/components/account-picker'
 import { DataTable, FormDrawer, InfoDrawer, Pager, TimeText, Trunc, type Column } from '@/components/data'
 import { useListParams } from '@/lib/list'
 import { toast } from 'sonner'
@@ -493,11 +494,11 @@ function PlanDialog({ plan, onDone, trigger }: { plan?: Plan; onDone: () => void
   const blank: Plan = { level: 1, name: '', desc: '', monthly_bytes: 10 * 2 ** 30, relay_kbps: 0, max_hosts: 0, prices: [{ months: 1, currency: 'USD', amount: 500 }], public: true, scope: 'public' }
   const [p, setP] = useState<Plan>(plan ?? blank)
   const [gb, setGb] = useState(String((plan ?? blank).monthly_bytes / 2 ** 30))
-  const [logins, setLogins] = useState('')
-  useEffect(() => { if (open) { const x = plan ?? blank; setP({ ...x, scope: x.scope || (x.public ? 'public' : 'internal') }); setGb(String(+(x.monthly_bytes / 2 ** 30).toFixed(2))); setLogins((x.for_logins ?? []).join('\n')) } }, [open]) // eslint-disable-line
+  const [logins, setLogins] = useState<string[]>([])
+  useEffect(() => { if (open) { const x = plan ?? blank; setP({ ...x, scope: x.scope || (x.public ? 'public' : 'internal') }); setGb(String(+(x.monthly_bytes / 2 ** 30).toFixed(2))); setLogins(x.for_logins ?? []) } }, [open]) // eslint-disable-line
   const setPrice = (i: number, k: keyof Price, v: string) => setP({ ...p, prices: (p.prices ?? []).map((x, j) => j === i ? { ...x, [k]: k === 'currency' ? v.toUpperCase() : k === 'amount' ? Math.round(Number(v) * 100) : Number(v) } : x) })
   const save = async () => {
-    const body = { ...p, monthly_bytes: Math.round(Number(gb) * 2 ** 30), for_logins: logins.split(/[\s,]+/).filter(Boolean) }
+    const body = { ...p, monthly_bytes: Math.round(Number(gb) * 2 ** 30), for_logins: logins }
     let missing: string[] = []
     const ok = await act(async () => { missing = (await post<{ missing: string[] }>('/admin/plans', body)).missing ?? [] }, t('ok_saved'))
     if (ok && missing.length) toast.warning(t('not_found_logins', { logins: missing.join(', ') }))
@@ -559,7 +560,7 @@ function PlanDialog({ plan, onDone, trigger }: { plan?: Plan; onDone: () => void
                 </FieldGroup>
               )}
             </FieldSet>
-            <Field><FieldLabel htmlFor="pl-for">{t('for_accounts')}</FieldLabel><Textarea id="pl-for" value={logins} onChange={e => setLogins(e.target.value)} rows={4} className="font-mono text-xs" placeholder={'alice@example.com\nbob'} /><FieldDescription>{t('for_accounts_p')}</FieldDescription></Field>
+            <AccountPicker id="pl-for" label={t('for_accounts')} description={t('for_accounts_p')} value={logins} update={setLogins} />
           </>
         )}
         {p.level > 0 && <Field orientation="horizontal"><FieldContent><FieldLabel htmlFor="pl-off">{t('off')}</FieldLabel><FieldDescription>{t('off_p')}</FieldDescription></FieldContent><Switch id="pl-off" checked={!!p.off} onCheckedChange={v => setP({ ...p, off: v })} /></Field>}
@@ -612,15 +613,15 @@ function GroupDrawer({ group, trigger, onDone }: { group?: GroupRow; trigger: Re
   const { t } = useI18n()
   const act = useActionToast()
   const [open, setOpen] = useState(false)
-  const [f, setF] = useState({ name: '', note: '', logins: '' })
+  const [f, setF] = useState<{ name: string; note: string; logins: string[] }>({ name: '', note: '', logins: [] })
   useEffect(() => {
     if (!open) return
-    setF({ name: group?.name ?? '', note: group?.note ?? '', logins: '' })
-    if (group) get<{ rows: GroupRow[] }>(`/admin/groups?id=${group.id}`).then(r => setF(x => ({ ...x, logins: (r.rows[0]?.logins ?? []).join('\n') }))).catch(() => {})
+    setF({ name: group?.name ?? '', note: group?.note ?? '', logins: [] })
+    if (group) get<{ rows: GroupRow[] }>(`/admin/groups?id=${group.id}`).then(r => setF(x => ({ ...x, logins: r.rows[0]?.logins ?? [] }))).catch(() => {})
   }, [open]) // eslint-disable-line
   const save = async () => {
     let missing: string[] = []
-    const ok = await act(async () => { missing = (await post<{ missing: string[] }>('/admin/groups', { id: group?.id ?? '', name: f.name, note: f.note, logins: f.logins.split(/[\s,]+/).filter(Boolean) })).missing ?? [] }, t('ok_saved'))
+    const ok = await act(async () => { missing = (await post<{ missing: string[] }>('/admin/groups', { id: group?.id ?? '', name: f.name, note: f.note, logins: f.logins })).missing ?? [] }, t('ok_saved'))
     if (ok && missing.length) toast.warning(t('not_found_logins', { logins: missing.join(', ') }))
     if (ok) onDone()
     return ok
@@ -630,7 +631,7 @@ function GroupDrawer({ group, trigger, onDone }: { group?: GroupRow; trigger: Re
       <FieldGroup>
         <Field><FieldLabel htmlFor="gr-name">{t('name')}</FieldLabel><Input id="gr-name" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} required maxLength={60} /></Field>
         <Field><FieldLabel htmlFor="gr-note">{t('note')}</FieldLabel><Input id="gr-note" value={f.note} onChange={e => setF({ ...f, note: e.target.value })} maxLength={200} /></Field>
-        <Field><FieldLabel htmlFor="gr-members">{t('members')}</FieldLabel><Textarea id="gr-members" value={f.logins} onChange={e => setF({ ...f, logins: e.target.value })} rows={10} className="font-mono text-xs" placeholder={'alice@example.com\nbob'} /><FieldDescription>{t('members_p')}</FieldDescription></Field>
+        <AccountPicker id="gr-members" label={t('members')} description={t('members_p')} value={f.logins} update={fn => setF(x => ({ ...x, logins: fn(x.logins) }))} />
       </FieldGroup>
     </FormDrawer>
   )
