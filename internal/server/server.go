@@ -31,8 +31,9 @@ import (
 
 // Config is what serve takes from its command line.
 type Config struct {
-	Data      string // the data directory (keys.json, state.json, calls.jsonl)
-	Listen    string // the TCP address of the WSS listener (signaling and the WS relay)
+	Data      string   // the data directory (keys.json, state.json, calls.jsonl)
+	Models    []string // the models served (their credentials issued when missing); nil: ycode and yremote
+	Listen    string   // the TCP address of the WSS listener (signaling and the WS relay)
 	UDPListen []string
 	ProbeUDP  string // E2 of the NAT probe (natprobe.go): the UDP address of a socket of its own ("" none)
 	// TestProbeE3: tests only: a third probe endpoint on this host (a socket of its own, after E2); set, it is every
@@ -122,6 +123,24 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	// the models it serves: the missing ones issued once and kept (keys.json), so their configs exist
+	models := cfg.Models
+	if len(models) == 0 {
+		models = []string{"ycode", "yremote"}
+	}
+	added := false
+	for _, m := range models {
+		a, err := k.EnsureModel(m)
+		if err != nil {
+			return nil, err
+		}
+		added = added || a
+	}
+	if added {
+		if err := k.Save(cfg.Data); err != nil {
+			return nil, err
+		}
+	}
 	st, err := OpenStore(cfg.Data)
 	if err != nil {
 		return nil, err
@@ -135,7 +154,8 @@ func New(cfg Config) (*Server, error) {
 			return nil, err
 		}
 	}
-	st.Do(migrateNodes) // (tiers to plans, free-typed regions into the library: once)
+	st.Do(migrateNodes)      // (tiers to plans, free-typed regions into the library: once)
+	st.Do(migrateModelTerms) // (the free level's terms for YRemote: once)
 	s.relay = newRelay(s)
 	s.relay.onBound = s.onRelayBound
 	st.Do(func(x *State) bool { s.relay.setLocal(x.Settings.LocalRelay); return false })

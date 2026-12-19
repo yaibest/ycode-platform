@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -492,7 +493,7 @@ func (s *Server) onApp(c *Conn, m *Msg) {
 	case "auth_providers":
 		c.reply(m, obj{"providers": []string{}})
 	case "device_list":
-		c.reply(m, obj{"devices": []any{}, "complete": true})
+		s.onDeviceList(c, m)
 	case "plan_list":
 		s.onPlanList(c, m)
 	case "terminal_list":
@@ -500,4 +501,72 @@ func (s *Server) onApp(c *Conn, m *Msg) {
 	default:
 		c.fail(m, "unsupported_type", "")
 	}
+}
+
+// device_list (libnpf signaling.md "device_list"): the logged-in account's computers, by number, a page at a time
+// (limit 20 by default, 50 at most; cursor: the last number of the page before). Each: device_id, name, model,
+// online, last_seen, role (owner: a computer it owns). model (an extension): only that model's (YRemote lists its own).
+const (
+	deviceListDefault = 20
+	deviceListMax     = 50
+)
+
+func (s *Server) onDeviceList(c *Conn, m *Msg) {
+	if c.account == "" {
+		c.fail(m, "unauthenticated", "need_account")
+		return
+	}
+	var d struct {
+		Limit  int    `json:"limit"`
+		Cursor string `json:"cursor"`
+		Model  string `json:"model"`
+	}
+	json.Unmarshal(m.Data, &d)
+	if d.Limit <= 0 {
+		d.Limit = deviceListDefault
+	}
+	if d.Limit > deviceListMax {
+		d.Limit = deviceListMax
+	}
+	after, _ := strconv.ParseUint(d.Cursor, 10, 64)
+	type row struct {
+		ID       string `json:"device_id"`
+		Name     string `json:"name"`
+		Model    string `json:"model"`
+		Role     string `json:"role"`
+		Online   bool   `json:"online"`
+		LastSeen int64  `json:"last_seen"`
+	}
+	var rows []row
+	more := false
+	s.store.Do(func(st *State) bool {
+		ns := sortedNodes(st, func(r *NodeRec) bool {
+			return r.Owner == c.account && r.Number > after && r.Disabled == "" && (d.Model == "" || r.Model == d.Model)
+		})
+		sort.Slice(ns, func(i, j int) bool { return ns[i].Number < ns[j].Number }) // (the cursor is by number)
+		for _, r := range ns {
+			if len(rows) == d.Limit {
+				more = true
+				break
+			}
+			name := r.Name
+			if name == "" {
+				name = hostName(&r)
+			}
+			rows = append(rows, row{ID: strconv.FormatUint(r.Number, 10), Name: name, Model: r.Model, Role: "owner", LastSeen: r.LastSeen})
+		}
+		return false
+	})
+	for i := range rows {
+		n, _ := strconv.ParseUint(rows[i].ID, 10, 64)
+		_, rows[i].Online = s.onlineNode(n)
+	}
+	if rows == nil {
+		rows = []row{}
+	}
+	out := obj{"devices": rows, "complete": !more}
+	if more {
+		out["next_cursor"] = rows[len(rows)-1].ID
+	}
+	c.reply(m, out)
 }

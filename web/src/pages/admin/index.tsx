@@ -495,10 +495,23 @@ function PlanDialog({ plan, onDone, trigger }: { plan?: Plan; onDone: () => void
   const [p, setP] = useState<Plan>(plan ?? blank)
   const [gb, setGb] = useState(String((plan ?? blank).monthly_bytes / 2 ** 30))
   const [logins, setLogins] = useState<string[]>([])
-  useEffect(() => { if (open) { const x = plan ?? blank; setP({ ...x, scope: x.scope || (x.public ? 'public' : 'internal') }); setGb(String(+(x.monthly_bytes / 2 ** 30).toFixed(2))); setLogins(x.for_logins ?? []) } }, [open]) // eslint-disable-line
+  // YRemote's own terms (a remote desktop's picture needs far more than a terminal): empty, the plan's own
+  const [yrGb, setYrGb] = useState('')
+  const [yrKbps, setYrKbps] = useState('')
+  useEffect(() => {
+    if (open) {
+      const x = plan ?? blank
+      setP({ ...x, scope: x.scope || (x.public ? 'public' : 'internal') }); setGb(String(+(x.monthly_bytes / 2 ** 30).toFixed(2))); setLogins(x.for_logins ?? [])
+      const y = x.models?.yremote
+      setYrGb(y ? String(+(y.monthly_bytes / 2 ** 30).toFixed(2)) : ''); setYrKbps(y ? String(y.relay_kbps) : '')
+    }
+  }, [open]) // eslint-disable-line
   const setPrice = (i: number, k: keyof Price, v: string) => setP({ ...p, prices: (p.prices ?? []).map((x, j) => j === i ? { ...x, [k]: k === 'currency' ? v.toUpperCase() : k === 'amount' ? Math.round(Number(v) * 100) : Number(v) } : x) })
   const save = async () => {
-    const body = { ...p, monthly_bytes: Math.round(Number(gb) * 2 ** 30), for_logins: logins }
+    const models = { ...p.models }
+    if (yrGb === '' && yrKbps === '') delete models.yremote
+    else models.yremote = { monthly_bytes: Math.round(Number(yrGb || 0) * 2 ** 30), relay_kbps: Number(yrKbps || 0) }
+    const body = { ...p, monthly_bytes: Math.round(Number(gb) * 2 ** 30), models, for_logins: logins }
     let missing: string[] = []
     const ok = await act(async () => { missing = (await post<{ missing: string[] }>('/admin/plans', body)).missing ?? [] }, t('ok_saved'))
     if (ok && missing.length) toast.warning(t('not_found_logins', { logins: missing.join(', ') }))
@@ -518,6 +531,14 @@ function PlanDialog({ plan, onDone, trigger }: { plan?: Plan; onDone: () => void
           <Field><FieldLabel htmlFor="pl-kbps">{t('speed_kbps')}</FieldLabel><Input id="pl-kbps" type="number" min={0} value={p.relay_kbps} onChange={e => setP({ ...p, relay_kbps: Number(e.target.value) })} /><FieldDescription>{t('zero_unlimited')}</FieldDescription></Field>
           <Field><FieldLabel htmlFor="pl-hosts">{t('max_hosts')}</FieldLabel><Input id="pl-hosts" type="number" min={0} value={p.max_hosts} onChange={e => setP({ ...p, max_hosts: Number(e.target.value) })} /><FieldDescription>{t('zero_unlimited')}</FieldDescription></Field>
         </div>
+        <FieldSet>
+          <FieldLegend variant="label">{t('yremote_terms')}</FieldLegend>
+          <FieldDescription>{t('yremote_terms_p')}</FieldDescription>
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Field><FieldLabel htmlFor="pl-yr-gb">{t('monthly_gb')}</FieldLabel><Input id="pl-yr-gb" type="number" min={0} step="0.01" value={yrGb} placeholder={gb} onChange={e => setYrGb(e.target.value)} /></Field>
+            <Field><FieldLabel htmlFor="pl-yr-kbps">{t('speed_kbps')}</FieldLabel><Input id="pl-yr-kbps" type="number" min={0} value={yrKbps} placeholder={String(p.relay_kbps)} onChange={e => setYrKbps(e.target.value)} /></Field>
+          </div>
+        </FieldSet>
         {p.level > 0 && (
           <FieldSet>
             <FieldLegend variant="label">{t('prices')}</FieldLegend>
@@ -661,6 +682,7 @@ export function Plans() {
               </CardHeader>
               <CardContent>
                 <Kv rows={[[t('monthly'), p.monthly_bytes ? bytes(p.monthly_bytes) : t('unlimited')], [t('speed'), p.relay_kbps ? kbps(p.relay_kbps) : t('unlimited')],
+                  ...(p.models?.yremote ? [[t('yremote_terms'), `${p.models.yremote.monthly_bytes ? bytes(p.models.yremote.monthly_bytes) : t('unlimited')} · ${p.models.yremote.relay_kbps ? kbps(p.models.yremote.relay_kbps) : t('unlimited')}`] as [string, string]] : []),
                   [t('max_hosts'), p.max_hosts || t('unlimited')], [t('prices'), (p.prices ?? []).length ? (p.prices ?? []).map(x => `${x.months}${t('months_short')} ${new Intl.NumberFormat(lang === 'zh' ? 'zh-CN' : 'en-US', { style: 'currency', currency: x.currency }).format(x.amount / 100)}`).join(' · ') : t('free')]]} />
               </CardContent>
               <CardFooter className="mt-auto gap-2">

@@ -113,6 +113,7 @@ const en = {
   // plans
   plans: 'Plans', plans_p: 'Levels users subscribe to. Level 0 is the free one every account has.', new_plan: 'New plan', edit_plan: 'Edit plan',
   plan_dialog_p: "Traffic, speed and computers; prices are shown to users (payment comes later: the operator sets plans up).", monthly_gb: 'GB a month',
+  yremote_terms: 'YRemote (remote desktop)', yremote_terms_p: 'Its own monthly traffic and relay rate for YRemote computers; both empty: the plan\'s above (and its traffic counts there). 0: unlimited.',
   speed_kbps: 'Relay kbps', max_hosts: 'Max computers', zero_unlimited: '0: unlimited', prices: 'Prices', prices_p: 'Months, currency, amount.',
   currency: 'Currency', amount: 'Amount', add_price: 'Add a price', public: 'Listed', public_p: 'Shown to users in the plans.', off: 'Withdrawn',
   off_p: 'No longer offered; accounts on it keep it until it ends.', hidden: 'Hidden', delete_plan_t: 'Delete this plan?', delete_plan_p: 'Only a plan no account is on can go.',
@@ -287,6 +288,7 @@ const zh: Record<Key, string> = {
   no_subs: '没有订阅变动', monthly: '每月流量',
   plans: '套餐', plans_p: '用户订阅的级别。级别 0 是每个账号都有的免费级。', new_plan: '新建套餐', edit_plan: '编辑套餐',
   plan_dialog_p: '流量、速度和电脑数；价格显示给用户（暂不接入支付，由运营者开通）。', monthly_gb: '每月 GB',
+  yremote_terms: 'YRemote（远程桌面）', yremote_terms_p: 'YRemote 电脑单独的每月流量和中转速率；两个都空着：用上面套餐的（流量也算在那里）。0 为不限。',
   speed_kbps: '中转 kbps', max_hosts: '最多电脑数', zero_unlimited: '0 为不限', prices: '价格', prices_p: '月数、币种、金额。',
   currency: '币种', amount: '金额', add_price: '加一个价格', public: '公开', public_p: '在给用户看的套餐里列出。', off: '下架',
   off_p: '不再出售；正在用的账号到期前照常。', hidden: '不公开', delete_plan_t: '删除这个套餐？', delete_plan_p: '只有没有账号在用的套餐能删。',

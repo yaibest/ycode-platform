@@ -326,8 +326,23 @@ func (w *web) adminPlanSave(q *req) {
 		q.fail(http.StatusConflict, "err_plan_default") // (new accounts get it: it cannot be off)
 		return
 	}
+	if len(p.Models) > modelTermsMax {
+		q.fail(http.StatusBadRequest, "err_bad_request")
+		return
+	}
+	for m, t := range p.Models {
+		if m == "" || len(m) > 32 || t.MonthlyBytes < 0 || t.RelayKbps < 0 {
+			q.fail(http.StatusBadRequest, "err_bad_request")
+			return
+		}
+	}
 	var missing []string
 	w.s.store.Do(func(st *State) bool {
+		if p.Models == nil { // (a form without them: the per-model terms kept)
+			if old := st.Plans[strconv.Itoa(p.Level)]; old != nil {
+				p.Models = old.Models
+			}
+		}
 		missing = planScopeSave(st, &p, d.ForLogins)
 		st.Plans[strconv.Itoa(p.Level)] = &p
 		return true

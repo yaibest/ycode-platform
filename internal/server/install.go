@@ -91,8 +91,17 @@ func installRoutes(s *Server, mux *http.ServeMux) {
 	})
 	// the platform's config by its address (ycode's "set the platform by its address"): what the link carries, as
 	// JSON. YCode shows its name and its root key's fingerprint before taking it (the root is what it then trusts)
+	// ?model= the model a host enrols as (ycode by default; YRemote asks for yremote)
 	mux.HandleFunc("GET /.well-known/ycode-platform.json", func(w http.ResponseWriter, r *http.Request) {
-		c, err := s.keys.Config()
+		model := r.URL.Query().Get("model")
+		if model == "" {
+			model = "ycode"
+		}
+		if !s.keys.HasModel(model) {
+			http.Error(w, "no such model", http.StatusNotFound)
+			return
+		}
+		c, err := s.keys.ConfigFor(model)
 		if err != nil {
 			http.Error(w, "no config", http.StatusServiceUnavailable)
 			return

@@ -221,6 +221,26 @@ o.overrides = "remote_admin = off\n";
 7. The platform refuses `auth: grant` calls and `grant_get` (`unavailable`):
    with `no_hosted_trust = 1` nothing needs them.
 
+## 4b. YRemote (2026-12-19)
+
+YRemote (a remote desktop on the same libnpf) is a second **model** on the same platform: the same accounts,
+numbers, relays and share codes; its own model credential, relay terms and device list filter.
+
+- **Models**: `serve --models ycode,yremote` (the default, `YCP_MODELS`) issues a missing model's credential at the
+  start and keeps it in `keys.json`. `config --model yremote` and `GET /.well-known/ycode-platform.json?model=yremote`
+  give the config with that model's `model_cred` and `model` (no `model`: ycode's; an unknown one: 404). A host
+  enrols with them as before; the node record keeps its model.
+- **Per-model terms**: a plan's `models: {"yremote": {"monthly_bytes", "relay_kbps"}}` give the hosts of that model
+  their own relay rate and monthly bytes (`0` unlimited); a model not there uses the plan's own and its bytes count
+  there. Usage keeps `by_model`; a quota used up slows only the relays billed to it (the account and the model). The
+  free level gets YRemote's default once (3 Mbit/s, 10 GB); the console's plan editor has the two fields.
+- **`device_list`** (libnpf signaling.md): a connection logged in to an account lists that account's computers:
+  `{limit (20, at most 50), cursor, model}` → `{devices: [{device_id, name, model, role: "owner", online,
+  last_seen}], complete, next_cursor}` by number; not logged in: `unauthenticated`. `model` (an extension) keeps only
+  that model's.
+- A caller logged in to the host's owner account shows on the host as `npf_session_info.role == NPF_SESSION_OWNER`
+  (libnpf): YRemote lets it in without asking (unattended, the same account).
+
 ## 5. Versions
 
 The platform answers libnpf 0.9.28 (messages `v: 1`, `acct: 2`). A newer

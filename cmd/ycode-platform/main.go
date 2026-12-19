@@ -202,6 +202,7 @@ func serve(args []string) {
 	fs.StringVar(&cfg.TestProbeE3, "test-probe-e3", "", "TESTS ONLY: a third NAT probe endpoint on this host (UDP address), until relay nodes give E3")
 	fs.BoolVar(&cfg.TestOneHost, "test-one-host", false, "TESTS ONLY: the platform and the nodes on one host: loopback candidates count as LAN ones")
 	fs.StringVar(&cfg.TestForce, "test-force-strategy", "", "TESTS ONLY, with --test-one-host: every round runs this strategy (S2, S3, S4, S2B), the callee spraying")
+	models := fs.String("models", env("YCP_MODELS", "ycode,yremote"), "the models served, comma-separated: a missing one's credential is issued at the start (YCP_MODELS)")
 	fs.IntVar(&cfg.LocalRelayCap, "relay-capacity", 1000, "sessions this server relays itself when relay nodes are there to choose from (0: only the nodes)")
 	initFlags(fs, &o)
 	fs.Parse(args)
@@ -225,6 +226,7 @@ func serve(args []string) {
 		cfg.ProbeUDP = *probe
 	}
 	cfg.BehindProxy = *behind
+	cfg.Models = strings.Split(*models, ",")
 	if *udp == "-" {
 		cfg.UDPListen = nil
 	} else if *udp != "" {
@@ -280,12 +282,13 @@ func config(args []string) {
 	fs := flag.NewFlagSet("config", flag.ExitOnError)
 	dir := fs.String("data", "", "the data directory")
 	link := fs.Bool("link", false, "print the ycode://platform/... link instead")
+	model := fs.String("model", "ycode", "the model a host enrols as (ycode, yremote)")
 	fs.Parse(args)
 	k, err := server.LoadKeys(*dir)
 	if err != nil {
 		die("%v", err)
 	}
-	c, err := k.Config()
+	c, err := k.ConfigFor(*model)
 	if err != nil {
 		die("%v", err)
 	}

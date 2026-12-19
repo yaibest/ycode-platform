@@ -43,6 +43,8 @@ type State struct {
 	Accounts map[string]*AccountRec `json:"accounts"` // by account id
 	Shares   map[string]*ShareRec   `json:"shares"`   // by locator
 	Enrolled map[string]int         `json:"enrolled"` // model name -> enrolments
+	// ModelTermsSet: the free level got its default per-model terms once (plans.go migrateModelTerms)
+	ModelTermsSet bool `json:"model_terms_set,omitempty"`
 
 	// the web pages (web.go): sessions by the SHA-256 of their token (hex), invites by the hash of theirs
 	WebSessions map[string]*WebSession `json:"web_sessions,omitempty"`

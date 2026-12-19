@@ -134,7 +134,7 @@ type Relay struct {
 	socks  []*udpSock
 	secret [32]byte
 	queued int
-	toBill map[string]int64 // billed bytes not yet charged, by account (the sweep charges them)
+	toBill map[string]int64 // billed bytes not yet charged, by bill key (plans.go billKey: the account, the model; the sweep charges them)
 
 	// relay nodes (relaynode.go), on the platform's server only: the connected ones, the allocations made on them
 	// (mirrors: the bytes from their stats), and how this server's own relay takes new calls (localrelay.go; r.mu)
@@ -418,7 +418,10 @@ func (r *Relay) setTerms(t relayTerms, as ...*Alloc) {
 	r.mu.Lock()
 	for _, a := range as {
 		if a != nil {
-			a.billTo, a.kbps, a.planKbps, a.freeUntil = t.billTo, t.kbps, t.kbps, t.freeUntil
+			a.billTo, a.kbps, a.planKbps, a.freeUntil = t.key, t.kbps, t.kbps, t.freeUntil
+			if a.billTo == "" {
+				a.billTo = t.billTo
+			}
 			r.termsOut(a)
 		}
 	}
@@ -444,7 +447,8 @@ func (r *Relay) bill(a *Alloc) {
 	}
 }
 
-// slowAccount: the account's quota is used up: its sessions' relays at quotaSlowKbps (unslow: back to the plan's)
+// slowAccount: the quota of a bill key (the account, or its hosts of a model) is used up: those sessions' relays at
+// quotaSlowKbps (unslow: back to the plan's)
 func (r *Relay) slowAccount(acct string) {
 	r.mu.Lock()
 	for _, a := range r.all() {

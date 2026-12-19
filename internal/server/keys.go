@@ -124,6 +124,34 @@ func (k *Keys) AddModel(name string, product uint32) error {
 	return nil
 }
 
+// EnsureModel issues the model's credential when the keys have none by that name (the next product id): true when it
+// did (the keys need saving). The platform serves every model it names (Config.Models: ycode and yremote).
+func (k *Keys) EnsureModel(name string) (bool, error) {
+	var top uint32
+	for _, m := range k.Models {
+		if m.Name == name {
+			return false, nil
+		}
+		if m.ProductID > top {
+			top = m.ProductID
+		}
+	}
+	if err := k.AddModel(name, top+1); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// HasModel: the keys carry this model's credential
+func (k *Keys) HasModel(name string) bool {
+	for _, m := range k.Models {
+		if m.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 func (k *Keys) init() error {
 	var err error
 	for _, p := range []struct {
@@ -278,14 +306,17 @@ type PlatformConfig struct {
 	ServerPub  string   `json:"server_pub"`
 }
 
-func (k *Keys) Config() (*PlatformConfig, error) {
-	cred, err := k.ModelCred("ycode")
+func (k *Keys) Config() (*PlatformConfig, error) { return k.ConfigFor("ycode") }
+
+// ConfigFor: the config a host of this model enrols with (its model credential and name); a device ignores both
+func (k *Keys) ConfigFor(model string) (*PlatformConfig, error) {
+	cred, err := k.ModelCred(model)
 	if err != nil {
 		return nil, err
 	}
 	rp := k.root.SignPub
 	sp := k.server.DhPub
 	return &PlatformConfig{Format: "ycode-platform/1", Name: k.Name, Roots: []string{npf.B64(rp[:])},
-		ServerList: k.ServerList, ListSerial: k.ListSerial, ModelCred: cred, Model: "ycode",
+		ServerList: k.ServerList, ListSerial: k.ListSerial, ModelCred: cred, Model: model,
 		ServerURL: k.URL, ServerPub: npf.B64(sp[:])}, nil
 }
