@@ -256,14 +256,16 @@ func (s *Server) onAccountLogin(c *Conn, m *Msg) {
 		return
 	}
 	var acct *AccountRec
-	if d.Login == claimLogin { // a claim code from the web page as a one-time password (claim.go)
+	desk, deskNode := uint64(0), uint64(0) // a desk's claim code (desk.go): the computer it is of, the node it is for
+	if d.Login == claimLogin {             // a claim code from the web page as a one-time password (claim.go)
 		if !s.lim.allow("claim:"+c.ip, claimPerIP) {
 			c.fail(m, "rate_limited", "credentials")
 			return
 		}
-		id := s.takeClaim(d.Password)
+		cl := s.takeClaim(d.Password)
+		desk, deskNode = cl.Desk, cl.For
 		s.store.Do(func(st *State) bool {
-			if a := st.Accounts[id]; a != nil {
+			if a := st.Accounts[cl.Account]; a != nil {
 				x := *a
 				acct = &x
 			}
@@ -298,7 +300,7 @@ func (s *Server) onAccountLogin(c *Conn, m *Msg) {
 	}
 	lid := make([]byte, 16)
 	npf.Random(lid)
-	owned, limited := "", false
+	owned, limited, noDesk := "", false, false
 	s.store.Do(func(st *State) bool {
 		a := st.Accounts[acct.ID]
 		if a == nil {
@@ -306,17 +308,33 @@ func (s *Server) onAccountLogin(c *Conn, m *Msg) {
 		}
 		if c.role == "node" {
 			r := st.Nodes[strconv.FormatUint(c.number, 10)]
+			if desk != 0 && (deskNode != c.number || !deskAllowed(st, r, desk, a.ID)) {
+				noDesk = true
+				return false
+			}
 			if r != nil && r.Owner != "" && r.Owner != a.ID && !d.Takeover {
 				owned = r.Owner
 				return false
 			}
-			if r != nil && r.Owner != a.ID && !s.hostsAllowed(st, a.ID, c.number) { // its plan's max_hosts
+			if r != nil && desk == 0 && (r.Owner != a.ID || r.Kind == kindDesk) && !s.hostsAllowed(st, a.ID, c.number) { // its plan's max_hosts
 				limited = true
 				return false
 			}
 			if r != nil {
+				if r.Owner != a.ID {
+					s.dropDesks(st, r.Number) // (another account's now: its desk node was the last one's)
+				}
+				r.Kind, r.Of = "", 0
+				if desk != 0 {
+					s.dropDesks(st, desk) // (one a computer: an earlier desk node of it leaves the account)
+					r.Kind, r.Of = kindDesk, desk
+				}
 				r.Owner, r.OwnerOp = a.ID, npf.B64(lid)
 			}
+		}
+		if desk != 0 && c.role != "node" {
+			noDesk = true
+			return false
 		}
 		if a.Terminals == nil {
 			a.Terminals = map[string]string{}
@@ -324,6 +342,10 @@ func (s *Server) onAccountLogin(c *Conn, m *Msg) {
 		a.Terminals[strconv.FormatUint(c.fp, 10)] = npf.B64(lid)
 		return true
 	})
+	if noDesk {
+		c.fail(m, "forbidden", "desk")
+		return
+	}
 	if owned != "" {
 		c.fail(m, "device_owned", "")
 		return
@@ -368,6 +390,7 @@ func (s *Server) settleLogout(key [32]byte, account, lidB64 string) bool {
 			if r.Owner == account && r.OwnerOp == lidB64 {
 				r.Owner, r.OwnerOp = "", ""
 				s.dropShares(st, strconv.FormatUint(r.Number, 10))
+				s.dropDesks(st, r.Number)
 			}
 		}
 		done = true
@@ -415,6 +438,7 @@ func (s *Server) onOwnerReset(c *Conn, m *Msg) {
 		}
 		r.Owner, r.OwnerOp = "", ""
 		s.dropShares(st, strconv.FormatUint(c.number, 10))
+		s.dropDesks(st, c.number)
 		s.logf("owner_reset: node %d has no owner now", c.number)
 		return true
 	})
@@ -494,6 +518,8 @@ func (s *Server) onApp(c *Conn, m *Msg) {
 		c.reply(m, obj{"providers": []string{}})
 	case "device_list":
 		s.onDeviceList(c, m)
+	case "claim_new":
+		s.onClaimNew(c, m)
 	case "plan_list":
 		s.onPlanList(c, m)
 	case "terminal_list":
@@ -541,7 +567,7 @@ func (s *Server) onDeviceList(c *Conn, m *Msg) {
 	more := false
 	s.store.Do(func(st *State) bool {
 		ns := sortedNodes(st, func(r *NodeRec) bool {
-			return r.Owner == c.account && r.Number > after && r.Disabled == "" && (d.Model == "" || r.Model == d.Model)
+			return r.Owner == c.account && r.Number > after && r.Kind != kindDesk && r.Disabled == "" && (d.Model == "" || r.Model == d.Model)
 		})
 		sort.Slice(ns, func(i, j int) bool { return ns[i].Number < ns[j].Number }) // (the cursor is by number)
 		for _, r := range ns {

@@ -238,6 +238,15 @@ numbers, relays and share codes; its own model credential, relay terms and devic
   `{limit (20, at most 50), cursor, model}` → `{devices: [{device_id, name, model, role: "owner", online,
   last_seen}], complete, next_cursor}` by number; not logged in: `unauthenticated`. `model` (an extension) keeps only
   that model's.
+- **A computer's desk node** (2026-12-23, ycode's remote desktop: a second node of the `yremote` model on the same
+  machine). `claim_new` (`npf_request`, from a host with an owner; data `{"kind": "desk", "number": "<the desk node's>"}`) → `{code, expires}`: a
+  claim code for the owner's account that only the node of that number, of the `yremote` model and another one than
+  the host, may log in with (`account_login`, login `#claim`; else `forbidden` / `desk`). That node is then the account's: its relays are
+  billed there under `yremote`'s terms and it may make share codes. It is marked as the host's desk node: one a host
+  (a new one's claim takes the last one out of the account), not counted in `max_hosts`, not in `device_list` nor on
+  the user's pages (the console shows it, `kind` and `of`), and it leaves the account with its host. Codes: 15
+  minutes, one use, one live a host. A host without an owner: `unauthenticated` / `need_account`; a platform before
+  this: `unsupported_type`.
 - A caller logged in to the host's owner account shows on the host as `npf_session_info.role == NPF_SESSION_OWNER`
   (libnpf): YRemote lets it in without asking (unattended, the same account).
 

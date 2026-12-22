@@ -274,7 +274,7 @@ func hostName(r *NodeRec) string {
 func (w *web) mine(acct, current string) ([]devRow, []termRow, []sessRow) {
 	devs, terms, sess := []devRow{}, []termRow{}, []sessRow{}
 	w.s.store.Do(func(st *State) bool {
-		for _, r := range sortedNodes(st, func(r *NodeRec) bool { return r.Owner == acct }) {
+		for _, r := range sortedNodes(st, func(r *NodeRec) bool { return r.Owner == acct && r.Kind != kindDesk }) { // (a desk node goes with its computer)
 			d := devRow{Number: r.Number, Name: r.Name, Host: hostName(&r), Model: r.Model, Enrolled: r.Enrolled, LastSeen: r.LastSeen, Shares: []shareRow{}}
 			for _, sh := range st.Shares {
 				if sh.Node == strconv.FormatUint(r.Number, 10) && (sh.Expires == 0 || sh.Expires > nowS()) {
@@ -286,16 +286,19 @@ func (w *web) mine(acct, current string) ([]devRow, []termRow, []sessRow) {
 		}
 		if a := st.Accounts[acct]; a != nil {
 			for fp := range a.Terminals {
-				t := termRow{FP: fp}
+				t, desk := termRow{FP: fp}, false
 				for _, r := range st.Nodes {
 					if nodeFP(r) == fp {
+						desk = r.Kind == kindDesk
 						t.Number, t.What = r.Number, r.Name
 						if t.What == "" {
 							t.What = hostName(r)
 						}
 					}
 				}
-				terms = append(terms, t)
+				if !desk {
+					terms = append(terms, t)
+				}
 			}
 		}
 		for h, s := range st.WebSessions {

@@ -138,6 +138,7 @@ func (s *Server) removeDevice(acct string, num uint64) bool {
 		}
 		r.Owner, r.OwnerOp = "", ""
 		s.dropShares(st, key)
+		s.dropDesks(st, num)
 		fp = nodeFP(r)
 		if a := st.Accounts[acct]; a != nil && fp != "" {
 			delete(a.Terminals, fp)
@@ -170,6 +171,7 @@ func (s *Server) signOutTerminal(acct, fp string) bool {
 			if r.Owner == acct && (r.OwnerOp == lid || nodeFP(r) == fp) {
 				r.Owner, r.OwnerOp = "", ""
 				s.dropShares(st, strconv.FormatUint(r.Number, 10))
+				s.dropDesks(st, r.Number)
 			}
 		}
 		done = true

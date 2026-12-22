@@ -109,11 +109,13 @@ type adminDev struct {
 	Disabled   string `json:"disabled"`
 	FrozenTill int64  `json:"frozen_till"`
 	Online     bool   `json:"online"`
+	Kind       string `json:"kind"` // "desk": the desk node of the computer Of (desk.go)
+	Of         uint64 `json:"of"`
 }
 
 func devOf(st *State, r *NodeRec) adminDev {
 	d := adminDev{Number: r.Number, Name: r.Name, Host: hostName(r), Model: r.Model, Serial: r.Serial, KeyGen: r.KeyGen,
-		Enrolled: r.Enrolled, LastSeen: r.LastSeen, CertUntil: r.CertUntil, Owner: r.Owner, Disabled: r.Disabled, FrozenTill: r.FrozenTill}
+		Enrolled: r.Enrolled, LastSeen: r.LastSeen, CertUntil: r.CertUntil, Owner: r.Owner, Disabled: r.Disabled, FrozenTill: r.FrozenTill, Kind: r.Kind, Of: r.Of}
 	if a := st.Accounts[r.Owner]; a != nil {
 		d.OwnerLogin = a.Login
 	}

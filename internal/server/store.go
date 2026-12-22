@@ -152,6 +152,8 @@ type NodeRec struct {
 	Name       string   `json:"name,omitempty"`
 	Disabled   string   `json:"disabled,omitempty"` // a reason: refused at login
 	FrozenTill int64    `json:"frozen_till,omitempty"`
+	Kind       string   `json:"kind,omitempty"` // kindDesk: another node of the computer Of (desk.go); "" a computer
+	Of         uint64   `json:"of,omitempty"`
 }
 
 type AccountRec struct {

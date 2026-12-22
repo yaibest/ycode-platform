@@ -24,6 +24,8 @@ type ClaimRec struct {
 	Account string `json:"account"`
 	Created int64  `json:"created"`
 	Expires int64  `json:"expires"`
+	Desk    uint64 `json:"desk,omitempty"` // claim_new's (desk.go): only for the desk node of this computer; 0 a user's code
+	For     uint64 `json:"for,omitempty"`  // ... and only that node's number
 }
 
 // TokenRec: an e-mail link's token (mail.go): kind verify or reset
@@ -61,18 +63,26 @@ func normClaim(c string) string {
 }
 
 // makeClaim: a new code for the account (shown once; only its hash is kept)
-func (s *Server) makeClaim(acct string) (string, int64) {
+func (s *Server) makeClaim(acct string) (string, int64) { return s.makeClaimFor(acct, 0, 0) }
+
+// makeClaimFor: desk is the computer whose desk node (node) it is for (desk.go), 0 a user's own. A desk's codes do not count
+// among the user's (and one a computer: a new one replaces the last)
+func (s *Server) makeClaimFor(acct string, desk, node uint64) (string, int64) {
 	code := newClaimCode()
 	now := nowS()
 	exp := now + int64(claimTTL.Seconds())
 	s.store.Do(func(st *State) bool {
 		var mine []string
 		for h, c := range st.Claims {
-			if c.Account == acct {
+			if c.Account == acct && c.Desk == desk {
 				mine = append(mine, h)
 			}
 		}
-		for len(mine) >= claimPerAcct {
+		most := claimPerAcct
+		if desk != 0 {
+			most = 1
+		}
+		for len(mine) >= most {
 			old := 0
 			for i := range mine {
 				if st.Claims[mine[i]].Created < st.Claims[mine[old]].Created {
@@ -82,19 +92,20 @@ func (s *Server) makeClaim(acct string) (string, int64) {
 			delete(st.Claims, mine[old])
 			mine = append(mine[:old], mine[old+1:]...)
 		}
-		st.Claims[hashToken(code)] = &ClaimRec{Account: acct, Created: now, Expires: exp}
+		st.Claims[hashToken(code)] = &ClaimRec{Account: acct, Created: now, Expires: exp, Desk: desk, For: node}
 		return true
 	})
 	return code, exp
 }
 
-// takeClaim: the account a code stands for, consumed ("" none: unknown, expired)
-func (s *Server) takeClaim(code string) string {
+// takeClaim: what a code stands for (its account, and for a desk's code the computer and the node), consumed (no
+// Account: unknown, expired)
+func (s *Server) takeClaim(code string) (got ClaimRec) {
 	code = normClaim(code)
 	if code == "" {
-		return ""
+		return
 	}
-	h, acct := hashToken(code), ""
+	h := hashToken(code)
 	s.store.Do(func(st *State) bool {
 		c := st.Claims[h]
 		if c == nil {
@@ -102,11 +113,11 @@ func (s *Server) takeClaim(code string) string {
 		}
 		delete(st.Claims, h)
 		if c.Expires > nowS() {
-			acct = c.Account
+			got = *c
 		}
 		return true
 	})
-	return acct
+	return
 }
 
 // tokensSweep: claims and e-mail tokens past their time go (once a minute)

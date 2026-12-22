@@ -353,7 +353,7 @@ func (s *Server) hostsAllowed(st *State, acct string, num uint64) bool {
 	}
 	n := 0
 	for _, r := range st.Nodes {
-		if r.Owner == acct && r.Number != num {
+		if r.Owner == acct && r.Number != num && r.Kind != kindDesk { // (a computer's desk node is not another computer)
 			n++
 		}
 	}

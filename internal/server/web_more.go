@@ -257,7 +257,7 @@ func (w *web) accountPlan(q *req) {
 	hosts := 0
 	w.s.store.Do(func(st *State) bool {
 		for _, r := range st.Nodes {
-			if r.Owner == acct {
+			if r.Owner == acct && r.Kind != kindDesk {
 				hosts++
 			}
 		}
