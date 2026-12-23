@@ -42,6 +42,7 @@ const (
 	evCallerBusy                // the caller's hard side runs another round on this platform (EndsIn), or is in its pressure gap (Pressure): not sent now
 	evBusy                      // punch_result busy: the caller let the round go
 	evNoCands                   // a side has no candidates: not sent now
+	evCands                     // ... it told them (its first profile, punch_update profile)
 	evPunched                   // a direct path
 	evPathLost                  // punch_update path_lost
 	evNetwork                   // punch_update network (or a profile that changes the plan)
@@ -70,6 +71,7 @@ type schedule struct {
 	Backoff   int     // the next backoff's index
 	Running   bool    // a round sent and not over
 	Stop      string  // stop* ("" none)
+	NoCands   bool    // the round waits for a side's candidates (evNoCands)
 	Silent    [2]bool // a side heard nothing of the other (peer_silent)
 	Hard      bool    // a busy round came: the caller's later rounds count as hard
 	// TestBackoff: tests (a test_one_host platform, the caller's test_backoff_ms): every backoff this long
@@ -127,7 +129,7 @@ func (st schedule) next(ev schedEvent) (schedule, action) {
 		}
 		return st, now
 	case evStarted:
-		st.Running = true
+		st.Running, st.NoCands = true, false
 		return st, none
 	case evRoundFailed:
 		st.Running = false
@@ -194,7 +196,16 @@ func (st schedule) next(ev schedEvent) (schedule, action) {
 		if st.Stop != stopNone || !st.uncount() {
 			return st, none
 		}
+		st.NoCands = true
 		return st, action{Start: true, Wait: noCandsWait}
+	case evCands:
+		// a call made before its NAT was measured (the nodes' login_nat_wait 0) has no candidates at first: once,
+		// at the profile, not at the end of the 2 s
+		if !st.NoCands || st.Stop != stopNone || st.Running || st.silent() {
+			return st, none
+		}
+		st.NoCands = false
+		return st, now
 	case evPunched:
 		st.Running = false
 		if st.Stop == stopRounds || st.Stop == stopWS {

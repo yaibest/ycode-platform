@@ -56,6 +56,14 @@ func TestPunchSchedule(t *testing.T) {
 			ev: schedEvent{Kind: evRoundFailed}, act: action{Start: true, Wait: time.Second}},
 		{name: "no candidates yet: 2 s, not counted", st: schedule{}, ev: schedEvent{Kind: evNoCands},
 			act: action{Start: true, Wait: 2 * time.Second}, check: func(s schedule) bool { return s.Uncounted == 1 }},
+		{name: "the candidates come in those 2 s: at once, that once", st: schedule{NoCands: true, Uncounted: 1}, ev: schedEvent{Kind: evCands},
+			act: action{Start: true}, check: func(s schedule) bool { return !s.NoCands && s.Uncounted == 1 }},
+		{name: "a profile in the backoff: no round for it", st: wait(2), ev: schedEvent{Kind: evCands}},
+		{name: "a profile while a round runs: nothing", st: schedule{Running: true, NoCands: true}, ev: schedEvent{Kind: evCands}},
+		{name: "the candidates of one, the other silent: nothing", st: schedule{NoCands: true, Silent: [2]bool{false, true}},
+			ev: schedEvent{Kind: evCands}, check: func(s schedule) bool { return s.NoCands }},
+		{name: "a round sent: waits for no candidates", st: schedule{NoCands: true}, ev: schedEvent{Kind: evStarted},
+			check: func(s schedule) bool { return s.Running && !s.NoCands }},
 		{name: "punched: no more rounds", st: run, ev: schedEvent{Kind: evPunched}, stop: stopP2P},
 		{name: "path_lost after punched: at once, backoff from the start", st: schedule{Stop: stopP2P, Backoff: 3},
 			ev: schedEvent{Kind: evPathLost}, act: action{Start: true}, check: func(s schedule) bool { return s.Backoff == 0 }},
@@ -574,6 +582,27 @@ func TestPunchRoundsS1(t *testing.T) {
 	}
 	if m == nil || pi["port"].(float64) != 20517 || pi["cand"] != nil {
 		t.Fatalf("punch_info: %+v", pi)
+	}
+}
+
+// a call made before the caller's NAT was measured (login_nat_wait 0): no candidates, the round waits 2 s for them; the
+// profile brings it at once
+func TestPunchProfile(t *testing.T) {
+	eim := obj{"udp": true, "map": "EIM", "alloc": "PRESERVE", "filter": "APDF", "pub_ip": "198.51.100.1"}
+	eimB := obj{"udp": true, "map": "EIM", "alloc": "PRESERVE", "filter": "APDF", "pub_ip": "198.51.100.2"}
+	candA := []cand{{"srflx", "198.51.100.1:4000"}}
+	pp := punchCall(t, true, nil, eimB, nil, []cand{{"srflx", "198.51.100.2:5000"}})
+	if pp.cl.await("call_accepted", 3*time.Second, nil, nil) == nil {
+		t.Fatal("no call_accepted")
+	}
+	if m := pp.cl.await("punch_start", 300*time.Millisecond, nil, nil); m != nil {
+		t.Fatalf("a round without candidates: %s", m.Data)
+	}
+	at := time.Now()
+	pp.cl.event("punch_update", obj{"call_id": pp.id, "why": "profile", "nat": eim, "cand": candA})
+	b := startOf(t, pp.node.await("punch_start", 3*time.Second, eimB, pp.candB))
+	if d := time.Since(at); d > time.Second || b.Round != 1 || b.Strategy != "S1" || len(b.Peer.Cand) != 1 || b.Peer.Cand[0].A != "198.51.100.1:4000" {
+		t.Fatalf("after the profile, %v: %+v", d, b)
 	}
 }
 

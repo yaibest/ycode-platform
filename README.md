@@ -362,7 +362,9 @@ Against libnpf 0.9.28's protocol (`docs/protocol/signaling.md`,
   account (`brute_off`, `POST /api/admin/accounts/{id}/brute-off` / `brute-on`): those cells get `skip:
   no_strategy`. `skip: no_strategy` where nothing works. The scheduler is section 9's table (backoff 10 s, 30 s, 1 min, 2 min, every 3 min; 10 counted rounds and
   14 not; `punch_request` to the callee before each round after the first, 2 s apart; `busy`, `early`, `path_lost`,
-  `network`, `peer_silent` / `peer_back`, the WS relay and `udp_back`). `punch_info` from a node: only `{round,
+  `network`, `peer_silent` / `peer_back`, the WS relay and `udp_back`). A call made before its NAT was measured
+  has no candidates yet: its round is asked for again in 2 s, or goes as soon as `punch_update{why: profile}` brings
+  them. `punch_info` from a node: only `{round,
   port}` goes on, made again. After 30 s direct the caller's `relay_release` frees both allocations; a lost direct
   path then gets a new pair (`relay_switch{mode: udp}`). The call record has `rounds` (`n`, `s`, `r`, `ms`, `path`,
   at most 32; S2 / S3 / S4's `hard` side, `sock`, `m`, `range`, and the `sent` probes each side reported), `p2p`,

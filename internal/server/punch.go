@@ -947,16 +947,19 @@ func (s *Server) onPunchUpdate(c *Conn, m *Msg) {
 	}
 	before, _, _, _ := s.planNow(k, k.pu.hist)
 	s.punchSideSet(k, side, d.Nat, d.Cand, c)
-	after, _, _, _ := s.planNow(k, k.pu.hist)
+	after, cs, pub, _ := s.planNow(k, k.pu.hist)
 	stop := k.pu.sched.Stop
 	k.mu.Unlock()
 	switch d.Why {
 	case "network":
 		s.punchEvent(k, schedEvent{Kind: evNetwork}, side)
 	case "profile":
-		// the node's first profile: the next round uses it; a call stopped by the plan plans again when it changed
-		if stop == stopDeferred && before.key() != after.key() {
+		// the node's first profile: the next round uses it, and one that waited for its candidates goes now; a call
+		// stopped by the plan (made of a side not measured yet, taken for the hardest) plans again when it changed
+		if (stop == stopDeferred || stop == stopNoStrategy) && before.key() != after.key() {
 			s.punchEvent(k, schedEvent{Kind: evNetwork}, side)
+		} else if after.Strategy != "" && missing(after, cs, pub) < 0 {
+			s.punchEvent(k, schedEvent{Kind: evCands}, side)
 		}
 	case "path_lost":
 		k.mu.Lock()
