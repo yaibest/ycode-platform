@@ -372,7 +372,8 @@ Either way, everything installed on the machine moves to this release, and the s
 were:
 
 - a service: the program is replaced (checked like an install) and the service restarted;
-- a container: it is made again on this release's image.
+- a container: it is made again on this release's image; when the image cannot be downloaded, nothing changes and it
+  says so (exit status 1).
 
 Running the original install line again also upgrades, but it sets the settings again from its options.
 

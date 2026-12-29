@@ -91,16 +91,21 @@ jobs:
           - **A computer's remote desktop belongs to that computer's account**: its relayed traffic counts there, under YRemote's terms, and it does not count as another computer of the plan.
           - **Direct connections come sooner**: a call made right after login no longer waits up to 2 seconds for its first try.
 
+          ### Fixed
+
+          - **Installing a platform on a new machine works again**: the installers of 0.1.3 to 0.1.5 stopped halfway without a message. Updating was not affected.
+          - `--update` of a container whose new image cannot be downloaded says so and leaves the container and its settings as they are.
+
           ### Updating
 
           1. Back up the data directory (`/var/lib/ycode-platform`, or the container's volume).
-          2. `curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/install.sh | sudo sh -s -- --update`. It updates a service or a container it installed. Containers made by hand: pull the new image and make the container again. The platform first, then its relay servers.
+          2. `curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/install.sh | sudo sh -s -- --update`. It updates a service or a container it installed. Containers made by hand: pull the new image and make the container again. The platform first, then the same line on each relay server; until then a relay server of 0.1.5 works with the new platform.
           3. YCode: on the computer to be viewed, turn "Allow the remote desktop" off and on again.
           4. YRemote: set the platform's address again.
 
           Accounts, computers and their numbers stay, and so do the links and configs you gave out.
 
-          A computer YRemote registered on an older platform stays one of YCode's after the update. To register it again: quit YRemote, delete the `host-…` folder of that platform in `~/.yremote` (Windows: `%USERPROFILE%\.yremote`), start it and set the address again. It gets a new number; remove the old one on your account page.
+          A computer YRemote registered on an older platform stays one of YCode's after the update. To register it again: quit YRemote, delete the `host-…` folder of that platform in `~/.yremote` (Windows: `%USERPROFILE%\.yremote`), start it and set the address again. If YRemote's background service is installed on Windows, its folder is `%ProgramData%\yremote\host-npf` instead: as an administrator, stop the service `yremote`, delete the folder, then run `YRemote --set-platform <address>`. The computer gets a new number; remove the old one on your account page.
 
           ---
 
@@ -120,16 +125,21 @@ jobs:
           - **远程桌面归到那台电脑所在的账号**：中转流量算在这个账号里，按 YRemote 的额度算，不多占套餐的电脑数。
           - **直连更快**：登录后马上发起的连接，第一次尝试不用再等最多 2 秒。
 
+          ### 修复
+
+          - **在新机器上安装平台恢复正常**：0.1.3 到 0.1.5 的安装脚本会中途停下，也没有提示。升级不受影响。
+          - 容器用 `--update` 升级时，如果新镜像下载不到，会明确提示，原来的容器和设置保持不变。
+
           ### 怎么升级
 
           1. 备份数据目录（`/var/lib/ycode-platform`，或者容器的卷）。
-          2. 运行 `curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/install.sh | sudo sh -s -- --update`，安装脚本装的服务和容器都会更新。手动建的容器：拉取新镜像，重新创建容器。先更新平台，再更新中转服务器。
+          2. 运行 `curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/install.sh | sudo sh -s -- --update`，安装脚本装的服务和容器都会更新。手动建的容器：拉取新镜像，重新创建容器。先更新平台，再到每台中转服务器上运行同一行命令；更新之前，0.1.5 的中转服务器可以照常配合新平台工作。
           3. YCode：在被控的那台电脑上，把“允许远程桌面”关掉再打开。
           4. YRemote：重新设置一次平台地址。
 
           账号、电脑和编号都保留，已经发出去的链接和配置继续有效。
 
-          在旧平台上登记过的 YRemote 电脑，升级后仍算作 YCode 的电脑。要重新登记：退出 YRemote，删掉 `~/.yremote`（Windows 是 `%USERPROFILE%\.yremote`）里这个平台的 `host-…` 文件夹，再启动并重新设置地址。它会得到一个新编号；旧的可以在账号页移除。
+          在旧平台上登记过的 YRemote 电脑，升级后仍算作 YCode 的电脑。要重新登记：退出 YRemote，删掉 `~/.yremote`（Windows 是 `%USERPROFILE%\.yremote`）里这个平台的 `host-…` 文件夹，再启动并重新设置地址。Windows 上装了 YRemote 后台服务的，文件夹是 `%ProgramData%\yremote\host-npf`：以管理员身份停止服务 `yremote`，删掉这个文件夹，再运行 `YRemote --set-platform <地址>`。电脑会得到一个新编号；旧的可以在账号页移除。
 
           NEWS
           ;; esac

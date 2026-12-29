@@ -71,25 +71,30 @@ type tclient struct {
 }
 
 func (p *testPlat) dial(id *npf.Identity) *tclient {
-	ws, _, err := websocket.DefaultDialer.Dial("ws://"+p.addr+"/sig", nil)
+	return dialSig(p.t, websocket.DefaultDialer, "ws://"+p.addr+"/sig", p.k.ServerPub(), id)
+}
+
+// dialSig: a connection to the platform at url whose Noise key is sp
+func dialSig(t *testing.T, d *websocket.Dialer, url string, sp [32]byte, id *npf.Identity) *tclient {
+	t.Helper()
+	ws, _, err := d.Dial(url, nil)
 	if err != nil {
-		p.t.Fatal(err)
+		t.Fatal(err)
 	}
-	sp := p.k.ServerPub()
 	hs, _ := npf.NewHandshake(npf.NoiseXK, true, []byte("npf-ws-v1"), id.DhSK[:], sp[:], nil)
 	m1, _ := hs.Write(nil)
 	ws.WriteMessage(websocket.BinaryMessage, m1)
 	_, m2, err := ws.ReadMessage()
 	if err != nil {
-		p.t.Fatal(err)
+		t.Fatal(err)
 	}
 	if _, err := hs.Read(m2); err != nil {
-		p.t.Fatal("server authentication", err)
+		t.Fatal("server authentication", err)
 	}
 	m3, _ := hs.Write(nil)
 	ws.WriteMessage(websocket.BinaryMessage, m3)
 	tx, rx, _, _, h, _ := hs.Split()
-	return &tclient{t: p.t, ws: ws, tx: tx, rx: rx, hash: h, id: id}
+	return &tclient{t: t, ws: ws, tx: tx, rx: rx, hash: h, id: id}
 }
 
 func (c *tclient) req(typ string, data any) string { return c.reqApp(typ, data, false) }
@@ -146,9 +151,14 @@ func (p *testPlat) enroll(c *tclient, o enrollOpts) *Msg {
 		o.model = "ycode"
 	}
 	cred, _ := p.k.ModelCred(o.model)
+	return c.enroll(cred, o)
+}
+
+// enroll with a model's credential (o.model its name)
+func (c *tclient) enroll(cred string, o enrollOpts) *Msg {
 	vc, mc, seed, err := npf.ParseModelCredential(cred)
 	if err != nil {
-		p.t.Fatal(err)
+		c.t.Fatal(err)
 	}
 	mid := npf.IdentityFromSeed(seed)
 	var kinds []string
@@ -178,6 +188,10 @@ func (p *testPlat) enroll(c *tclient, o enrollOpts) *Msg {
 }
 
 func (p *testPlat) login(c *tclient, number string, extra obj) (*Msg, []*Msg) {
+	return c.login(number, extra)
+}
+
+func (c *tclient) login(number string, extra obj) (*Msg, []*Msg) {
 	d := obj{"role": "node", "number": number, "app": obj{"name": "ycode", "ver": "1"}, "sl_serial": 0}
 	for k, v := range extra {
 		d[k] = v

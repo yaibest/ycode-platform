@@ -462,4 +462,11 @@ a real `relay` process joined to the platform, whose measured mappings are check
 not, the time, and section 8's limits (the record's sockets and probes, the mappings each NAT made). `lab.sh` has
 what each case runs.
 
+**Before a release's tag**: `e2e/upgrade/run.sh` (macOS with OrbStack) updates real machines: on virtual machines made
+for the run (`ycp-upgrade-*`, deleted after it) the last public release is installed as its users did, given an account,
+a computer, settings and a relay server, then updated by this checkout's own `install.sh --update`, as a service and as
+containers. The accounts, numbers, owners, settings, configs and files must be what they were, the old relay server must
+work with the new platform before it is updated too, and the new release must install on an empty machine (its install
+line and the wizard). `YCP_KEEP=1` keeps the machines; the script's head has the rest.
+
 `CONTRACT.md` says how ycode fills libnpf's `npf_setup` against this platform.
