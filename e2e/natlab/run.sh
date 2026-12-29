@@ -6,8 +6,8 @@
 #   e2e/natlab/run.sh [case...]           the cases (all by default; names below)
 #   NATLAB_KEEP=1 e2e/natlab/run.sh       keep the machine (then `orb delete -f ycode-e2e-natlab`)
 #
-# LIBNPF_SRC: libnpf's sources (default ycode's vendored copy, as e2e/run.sh), built in the machine; the platform and
-# natsim (e2e/natlab/natsim) are built here for linux/arm64. What each case runs is in lab.sh; the checks here: the
+# LIBNPF_SRC: libnpf's sources (default the commit fixed in e2e/deps.sh, as e2e/run.sh), built in the machine; the
+# platform and natsim (e2e/natlab/natsim) are built here for linux/arm64. What each case runs is in lab.sh; the checks here: the
 # strategy 7.1 gives (nat-traversal.md), punched or not, and section 8's limits (the sockets and probes in the
 # platform's call record, the mappings the NATs made). Results: e2e/build/natlab/results.jsonl and a table.
 set -u
@@ -15,8 +15,6 @@ here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../.." && pwd)
 W=$top/e2e/build/natlab
 VM=ycode-e2e-natlab
-LIBNPF_SRC=${LIBNPF_SRC:-/Volumes/WorkSpace/Projects/Idea/ycode/third_party/libnpf}
-MONOCYPHER_SRC=${MONOCYPHER_SRC:-$(dirname "$LIBNPF_SRC")/monocypher}
 
 # name|router A (the caller's)|router B (the callee's)|brute force off|wait for a direct path (ms)|E3
 # E3: "flag" the platform's --test-probe-e3 on 203.0.113.2:3480 (TESTS ONLY), "relay" a real relay server joined to
@@ -60,6 +58,7 @@ expect_nat() {
 }
 
 command -v orb >/dev/null || { echo "skip  natlab: OrbStack (orb) not installed"; exit 0; }
+. "$top/e2e/deps.sh"
 cases=""
 if [ $# -gt 0 ]; then
     for n in "$@"; do

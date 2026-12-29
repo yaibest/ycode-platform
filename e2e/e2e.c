@@ -675,8 +675,15 @@ static int p2p_part(const char *dir, const char *cred)
     overrides = "remote_admin = off\ntest_one_host = 1\n";
     snprintf(hdir, sizeof hdir, "%s/p2p-host", dir);
     snprintf(ddir, sizeof ddir, "%s/p2p-dev", dir);
+    /* S2's port goes from the device's measurement by the platform to the host's round; on loopback the candidates
+     * punch as soon as the host starts, 100 ms after the device: on a slow machine the round was over before the port
+     * came, and libnpf drops it then. The host starts later: the port is there first (kept for the round). (read by
+     * npf_create) */
+    if (!strcmp(strat, "S2"))
+        setenv("NPF_TEST_PUNCH_DELAY", "2000", 1);
     if (!make(&host, hdir, NPF_ROLE_NODE, cred, "hw-e2e0123456789abcdef02"))
         return 1;
+    unsetenv("NPF_TEST_PUNCH_DELAY");
     npf_resource_init(&r);
     r.type = NPF_RES_APP;
     r.name = "ycode";
