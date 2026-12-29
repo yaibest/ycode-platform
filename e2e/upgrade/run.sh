@@ -3,16 +3,17 @@
 # this checkout, made a release of here, brought in by its own `install.sh --update` (the release notes' "Updating").
 # macOS with OrbStack (`orb`) only; needs Go, OpenSSL 3, Python 3 and the network (GitHub, GHCR, Docker Hub).
 #
-#   e2e/upgrade/run.sh [service] [docker]     as a systemd service, as containers (both by default)
+#   e2e/upgrade/run.sh [service] [docker]     as a systemd service, as containers (both by default, at the same time)
 #
 #   YCP_FROM=0.1.5    the release updated from (default: the last tag's)
 #   YCP_TO=0.1.6      what this checkout is called (default: the next patch version)
 #   YCP_ARCH=amd64    the machines' processor (default: this Mac's; amd64 on an Apple one runs under Rosetta)
-#   YCP_KEEP=1        the machines stay (look inside: `orb -m ycp-upgrade-plat -u root`)
+#   YCP_KEEP=1        the machines stay (look inside: `orb -m ycp-upgrade-service-plat -u root`)
 #
-# Two virtual machines made for the run and deleted after it, whatever happens: ycp-upgrade-plat (the platform) and
-# ycp-upgrade-relay (a relay server joined to it, which relays everything: the platform's own relay is off). Nothing
-# else in OrbStack is touched: the containers are in the machines' own Docker, the new images are built there.
+# Two virtual machines for each way, clones of ycp-upgrade-base, made for the run and deleted after it, whatever happens:
+# ycp-upgrade-<way>-plat (the platform) and -relay (a relay server joined to it, which relays everything: the platform's
+# own relay is off). Nothing else in OrbStack is touched: the containers are in the machines' own Docker, and the new
+# images are built there.
 # The release is signed with a key of this run's. Its public half is in the new install.sh, as the real one's is.
 #
 # Checked, on both sides of the update: the accounts, the computers (their numbers and owners), every setting, the
@@ -29,22 +30,25 @@ REPO=https://github.com/yaibest/ycode-platform
 ME=me@example.com MEPW=secret-123 ADMIN=admin@example.com
 parts=${*:-service docker}
 fail=0 HTTPD=
+for p in $parts; do case $p in service|docker) ;; *) echo "unknown part: $p"; exit 2 ;; esac; done
 
 command -v orb >/dev/null || { echo "skip  upgrade: OrbStack (orb) not installed"; exit 0; }
 
-delete_machines() { for m in plat relay; do orb list -q 2>/dev/null | grep -qx "$P-$m" && orb delete -f "$P-$m" >/dev/null 2>&1; done; }
+machines() { local k; echo "$P-base"; for k in $parts; do echo "$P-$k-plat $P-$k-relay"; done; }
+delete_machines() { local m; for m in $(machines); do orb list -q 2>/dev/null | grep -qx "$m" && orb delete -f "$m" >/dev/null 2>&1; done; }
 cleanup() {
-    [ -n "$HTTPD" ] && kill "$HTTPD" 2>/dev/null
-    if [ "${YCP_KEEP:-0}" = 1 ]; then echo "kept: $P-plat $P-relay (orb delete -f $P-plat $P-relay)"; else delete_machines; fi
+    touch "$W/stop"; [ -n "$HTTPD" ] && kill "$HTTPD" 2>/dev/null; wait 2>/dev/null
+    if [ "${YCP_KEEP:-0}" = 1 ]; then echo "kept (orb delete -f each):" $(machines); else delete_machines; fi
 }
 trap cleanup EXIT
-root() { local m=$1; shift; orb -m "$P-$m" -u root "$@"; }   # root <machine> <command...>
+root() { local m=$1; shift; orb -m "$P-$kind-$m" -u root "$@"; }   # root <machine> <command...>
 ip_of() { root "$1" sh -c "ip -4 -o addr show eth0 | awk '{print \$4}' | cut -d/ -f1"; }
 ok() { echo "ok    $kind: $*"; }
 bad() { echo "FAIL  $kind: $*"; fail=1; }
 check() { local what=$1; shift; if "$@"; then ok "$what"; else bad "$what"; fi; }   # check "what" command...
-giveup() { echo "FAIL  $*"; exit 1; }
-again() { for try in $(seq 1 8); do "$@" && return 0; sleep 5; done; return 1; }   # (the network's, not what is tested)
+giveup() { echo "FAIL  $*"; touch "$W/stop"; exit 1; }
+stopped() { [ -e "$W/stop" ]; }   # (a part gave up, or the run was interrupted: nothing is tried again)
+again() { local i; for i in $(seq 1 8); do stopped && return 1; "$@" && return 0; sleep 5; done; return 1; }   # (the network's, not what is tested)
 
 # ---- the release of this checkout, served from this Mac at a path as GitHub's (install.sh reads the version in it) ----
 rm -rf "$W" && mkdir -p "$W/www/releases/download/v$TO" "$W/src"
@@ -60,10 +64,10 @@ HTTPD=$!
 
 # a CA of this run's, which the machines trust, as a real certificate would be
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=$P CA" -keyout "$W/ca.key" -out "$W/ca.pem" >/dev/null 2>&1
-cert_for() {   # cert_for <IP>: $W/plat.pem, $W/plat.key
-    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$1" -keyout "$W/plat.key" -out "$W/plat.csr" >/dev/null 2>&1
-    printf 'subjectAltName=IP:%s\nextendedKeyUsage=serverAuth\n' "$1" > "$W/plat.ext"
-    openssl x509 -req -in "$W/plat.csr" -CA "$W/ca.pem" -CAkey "$W/ca.key" -CAcreateserial -days 2 -extfile "$W/plat.ext" -out "$W/plat.pem" >/dev/null 2>&1
+cert_for() {   # cert_for <IP>: $D/plat.pem, $D/plat.key
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$1" -keyout "$D/plat.key" -out "$D/plat.csr" >/dev/null 2>&1
+    printf 'subjectAltName=IP:%s\nextendedKeyUsage=serverAuth\n' "$1" > "$D/plat.ext"
+    openssl x509 -req -in "$D/plat.csr" -CA "$W/ca.pem" -CAkey "$W/ca.key" -set_serial "$RANDOM" -days 2 -extfile "$D/plat.ext" -out "$D/plat.pem" >/dev/null 2>&1
 }
 
 # ---- the platform's API, from this Mac ----
@@ -121,34 +125,44 @@ for f in sorted(os.listdir(sys.argv[1])):
     a, b = (json.load(open(os.path.join(d, f))) for d in sys.argv[1:3])
     if not isinstance(a, dict) or "error" in a: bad.append(f"{f}: {a!r}")
     walk(f[:-5], a, b)
-for x in new: print("      new:", x)
+for x in new: print("      new:", x, flush=True)
 for x in bad: print("      CHANGED:", x)
 sys.exit(1 if bad else 0)
 PY
 
+# One machine is made and the others are its clones: OrbStack gives the list of images 15 s to come, and four asking for
+# it at once are too slow for that.
+base_machine() {
+    local kind=base n="$P-base" try; mkdir -p "$W/base"
+    echo "--- machines"
+    for try in $(seq 1 40); do orb create -a "$ARCH" ubuntu:noble "$n" >"$W/base/create.log" 2>&1 && break; orb delete -f "$n" >/dev/null 2>&1
+        grep -q "starting the container failed" "$W/base/create.log" && break; sleep 5; done   # (no network's failure: OrbStack here runs no machine of that processor)
+    orb list -q | grep -qx "$n" || giveup "machine $n not made: $(tail -1 "$W/base/create.log")"
+    again orb -m "$n" -u root sh -c "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq curl openssl ca-certificates iproute2" >"$W/base/apt.log" 2>&1 || giveup "packages on $n: $W/base/apt.log"
+    orb -m "$n" -u root sh -c "cat > /usr/local/share/ca-certificates/$P.crt && update-ca-certificates" <"$W/ca.pem" >/dev/null 2>&1
+    orb stop "$n" >/dev/null 2>&1
+    for n in $(machines); do [ "$n" = "$P-base" ] || { orb clone "$P-base" "$n" && orb start "$n"; } >>"$W/base/clone.log" 2>&1 || giveup "machine $n not cloned: $(tail -1 "$W/base/clone.log")"; done
+}
+machine() {   # machine plat|relay: what the part needs in it (the network's failures tried again)
+    local m=$1 img=platform
+    [ "$kind" = docker ] || return 0
+    again root $m sh -c "export DEBIAN_FRONTEND=noninteractive; apt-get install -y -qq docker.io docker-buildx" >"$D/apt-$m.log" 2>&1 || giveup "packages on $P-$kind-$m: $D/apt-$m.log"
+    [ $m = relay ] && img=relay   # (the old image there before it is asked for; alpine is the backup's)
+    again root $m docker pull -q "ghcr.io/yaibest/ycode-$img:$FROM" >"$D/pull-$m.log" 2>&1 || giveup "the image ycode-$img:$FROM: $(tail -1 "$D/pull-$m.log")"
+    [ $m = relay ] || again root $m docker pull -q alpine >>"$D/pull-$m.log" 2>&1 || giveup "the image alpine"
+}
+
 # ---- one way of installing, from the start to the end ----
 run_part() {   # run_part service|docker
     kind=$1; how=; D="$W/$1"; mkdir -p "$D"
-    echo "--- $kind: machines"
-    delete_machines
-    for m in plat relay; do
-        for try in $(seq 1 40); do orb create -a "$ARCH" ubuntu:noble "$P-$m" >"$D/create-$m.log" 2>&1 && break; orb delete -f "$P-$m" >/dev/null 2>&1; sleep 5; done   # (OrbStack gives the list of images 15 s to come)
-        orb list -q | grep -qx "$P-$m" || giveup "machine $P-$m not made: $(tail -1 "$D/create-$m.log")"
-    done
-    local rc m pkgs="curl openssl ca-certificates iproute2" 
-    [ "$kind" = docker ] && pkgs="$pkgs docker.io docker-buildx" && how=--docker
-    for m in plat relay; do
-        root $m sh -c "export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq $pkgs" >"$D/apt-$m.log" 2>&1 || giveup "packages on $m: $D/apt-$m.log"
-        root $m sh -c "cat > /usr/local/share/ca-certificates/$P.crt && update-ca-certificates" <"$W/ca.pem" >/dev/null 2>&1
-    done
-    if [ "$kind" = docker ]; then   # (the old images there before they are asked for)
-        for m in platform relay; do again root ${m/platform/plat} docker pull -q "ghcr.io/yaibest/ycode-$m:$FROM" >"$D/pull-$m.log" 2>&1 || giveup "the image ycode-$m:$FROM: $(tail -1 "$D/pull-$m.log")"; done
-        again root plat docker pull -q alpine >/dev/null 2>&1   # (the backup's)
-    fi
+    [ "$kind" = docker ] && how=--docker
+    trap wait EXIT   # (nothing of this part goes on after it)
+    ( machine plat ) & m=$!; ( machine relay ) || exit 1; wait $m || exit 1   # (they said why)
+    [ "$kind" = docker ] && { build_images & built=$!; }
     PIP=$(ip_of plat); RIP=$(ip_of relay); B="https://$PIP"
     echo "platform $PIP, relay server $RIP"
     cert_for "$PIP"
-    root plat sh -c 'cat > /root/plat.pem' <"$W/plat.pem"; root plat sh -c 'umask 077; cat > /root/plat.key' <"$W/plat.key"
+    root plat sh -c 'cat > /root/plat.pem' <"$D/plat.pem"; root plat sh -c 'umask 077; cat > /root/plat.key' <"$D/plat.key"
 
     echo "--- $kind: $FROM installed, as its users did"
     # (--probe-port, its default: without it 0.1.3's to 0.1.5's install.sh stops before it makes the service)
@@ -164,7 +178,7 @@ run_part() {   # run_part service|docker
     backup
 
     echo "--- $kind: the platform updated"
-    [ "$kind" = docker ] && { missing_image; build_images; }
+    [ "$kind" = docker ] && { missing_image; name_images; }
     root plat date +%s > "$D/since-plat"
     root plat sh -c "curl -fsSL $NEW/install.sh | sh -s -- --update" >"$D/update-plat.log" 2>&1
     rc=$?; check "install.sh --update: $(tail -1 "$D/update-plat.log")" test $rc = 0
@@ -285,12 +299,16 @@ calm() {   # calm <machine> <unit>: running, not started again and again, nothin
     fi
     check "$2 runs ($st restarts), nothing wrong in its log" test "$st/$(grep -ciE 'panic|fatal|error|failed|refused|bad key' "$D/log-$1.log")" = "running 0/0"
 }
-build_images() {   # both images as release.yml makes them, under the names they will have; the relay's taken to its machine
+build_images() {   # both images as release.yml makes them, under names of the run's (from the start, beside the rest)
     local i
     (cd "$W/src" && COPYFILE_DISABLE=1 tar cf - --no-xattrs .) | root plat sh -c 'rm -rf /root/src && mkdir /root/src && tar xf - -C /root/src'
     for i in platform relay; do
-        again root plat docker buildx build --progress plain --load --target $i --build-arg VERSION="$TO" -t "ghcr.io/yaibest/ycode-$i:$TO" /root/src >"$D/image-$i.log" 2>&1 || { tail -5 "$D/image-$i.log"; giveup "the image $i"; }
+        again root plat docker buildx build --progress plain --load --target $i --build-arg VERSION="$TO" -t "$P-$i" /root/src >"$D/image-$i.log" 2>&1 || { tail -5 "$D/image-$i.log"; giveup "the image $i"; }
     done
+}
+name_images() {   # the names a release gives them, each on its machine
+    wait $built || exit 1
+    root plat sh -c "docker tag $P-platform ghcr.io/yaibest/ycode-platform:$TO && docker tag $P-relay ghcr.io/yaibest/ycode-relay:$TO"
     # (by a file on this Mac, which the machines see at its own path: through orb's pipes it came cut short once)
     root plat sh -c "docker save -o /root/relay.tar ghcr.io/yaibest/ycode-relay:$TO && cp /root/relay.tar '$D/relay.tar'"
     again root relay docker load -i "$D/relay.tar" >"$D/image-load.log" 2>&1 || giveup "the relay's image: $(cat "$D/image-load.log")"
@@ -311,8 +329,10 @@ by_hand() {   # a container made by hand (docs/deploy.md "With Docker"), updated
         test -n "$c0" -a "$c0" = "$c1" -a "$(byhand_config '?model=yremote' | field model)" = yremote
 }
 
-for p in $parts; do
-    case $p in service|docker) run_part "$p" ;; *) giveup "unknown part: $p" ;; esac
-done
+delete_machines   # (a kept run's)
+base_machine
+pids=
+for p in $parts; do ( run_part "$p"; exit $fail ) & pids="$pids $!"; done
+for p in $pids; do wait $p || fail=1; done
 [ $fail = 0 ] && echo "upgrade $FROM -> $TO: all passed" || echo "upgrade $FROM -> $TO: FAILED (logs in $W)"
 exit $fail
