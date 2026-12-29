@@ -410,6 +410,7 @@ public mappings, hosted services, `node_enroll`.
 ## Tests
 
 ```sh
+tools/check.sh       # what CI looks at but the e2e run and the images: gofmt, vet, tests, the web pages (40 s)
 go test ./...        # libnpf's own cross-language vectors (tests/unit/vectors_go.h) and server tests
 e2e/run.sh           # the real libnpf (built from its sources into e2e/build) against this server
 ```

@@ -1,0 +1,8 @@
+{
+  "configurations": [
+    { "name": "check", "command": "tools/check.sh" },
+    { "name": "e2e", "command": "e2e/run.sh" }
+  ],
+  // A new worktree: the web pages' packages (a few seconds).
+  "worktree": { "setup": "tools/worktree-setup.sh" }
+}
