@@ -414,8 +414,21 @@ go test ./...        # libnpf's own cross-language vectors (tests/unit/vectors_g
 e2e/run.sh           # the real libnpf (built from its sources into e2e/build) against this server
 ```
 
-`e2e/run.sh` builds libnpf (CMake, `LIBNPF_SRC`, default ycode's vendored
-copy), this server and `e2e/e2e.c`, starts the server on 127.0.0.1 with a
+`e2e/run.sh` needs git, CMake, a C compiler, Go, python3 and nc, and nothing
+beside this checkout; CI runs it on each push and pull request (Linux). The
+libnpf it builds is the clients', at the commit fixed in `e2e/deps.sh`
+(`LIBNPF_COMMIT`), fetched once from `github.com/yaibest/libnpf` into
+`e2e/build/src`, with the Monocypher of `github.com/yaibest/ycode`
+(`MONOCYPHER_COMMIT`). **When the clients take another libnpf (their submodule
+`third_party/libnpf`), change `LIBNPF_COMMIT` here too** and run it. To test a
+libnpf being changed, give the working copy (its Monocypher is the one beside
+it, or `MONOCYPHER_SRC`):
+
+```sh
+LIBNPF_SRC=../ycode/third_party/libnpf e2e/run.sh
+```
+
+It builds libnpf, this server and `e2e/e2e.c`, starts the server on 127.0.0.1 with a
 self-signed certificate, and checks: a host enrols with the model credential
 and gets a number, publishes the app resource `ycode` (`ycode/1`), logs in
 to an account that becomes its owner; a device calls it by number with the
@@ -441,7 +454,7 @@ loopback through the candidates' probes, and the record's numbers are within sec
 `E2E_RACE=1` (the server built with the race detector), `E2E_LOG=1`
 (libnpf's log lines).
 
-`e2e/natlab/run.sh` (macOS with OrbStack) is the NAT lab: a Linux machine made for the run (`ycode-e2e-natlab`,
+`e2e/natlab/run.sh` (macOS with OrbStack; not in CI; the same libnpf and `LIBNPF_SRC`) is the NAT lab: a Linux machine made for the run (`ycode-e2e-natlab`,
 deleted after it), two homes in network namespaces, each behind a router namespace doing NAT (Linux's MASQUERADE,
 `--random-fully`, or `e2e/natlab/natsim`, a userspace NAT on a TUN device for sequential ports, port blocks, EIF and
 ADF), the platform on a bridge with two public IPs (E3 on the second: the test flag's port, or in the `*-e3relay` cases

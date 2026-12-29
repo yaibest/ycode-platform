@@ -1,6 +1,7 @@
-# Each push and pull request: the Go code (gofmt, vet, tests), the web pages (web/dist is committed: built again from
-# web/src it must come out the same), and both container images built. A push to main also publishes the images to
-# GHCR as :main and :sha-<commit> (a release's tags come from release.yml).
+# Each push and pull request: the Go code (gofmt, vet, tests), the real libnpf against the platform (e2e/run.sh), the
+# web pages (web/dist is committed: built again from web/src it must come out the same), and both container images
+# built. A push to main also publishes the images to GHCR as :main and :sha-<commit> (a release's tags come from
+# release.yml).
 name: ci
 on:
   push:
@@ -35,6 +36,26 @@ jobs:
             GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -trimpath -o /tmp/ycode-platform-$arch ./cmd/ycode-platform
           done
           /tmp/ycode-platform-amd64 version
+
+  e2e:   # the clients' libnpf (its commit: e2e/deps.sh) against this platform, on 127.0.0.1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: e2e/run.sh
+      - name: The logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-logs
+          path: |
+            e2e/build/*.log
+            e2e/build/run.*/platform.log
+            e2e/build/run.*/platform/calls.jsonl
+          if-no-files-found: ignore
 
   web:   # web/dist is what go build embeds: it must be web/src's build
     runs-on: ubuntu-24.04

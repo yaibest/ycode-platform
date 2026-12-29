@@ -7,24 +7,29 @@
 #   E2E_LOG=1 e2e/run.sh            libnpf's log lines on stderr too
 #   E2E_FORCE="S3" e2e/run.sh       the hard-side strategies forced in the hole punching part (default S3 S2; "" none)
 #
-# LIBNPF_SRC: libnpf's source tree (0.9.28), default ycode's vendored copy (with ycode's patches: what the clients
-# run). It has no Monocypher of its own: built inside e2e/libnpf (MONOCYPHER_SRC, default ycode's) as ycode embeds it.
-# A tree with its own (upstream's sources/libnpf) is built by itself.
+# It needs git, cmake, a C compiler, go, python3 and nc, and nothing beside this checkout.
+#
+# LIBNPF_SRC: libnpf's source tree, default the commit fixed in e2e/deps.sh (0.9.28 with ycode's patches: what the
+# clients run), fetched into e2e/build/src; give a client's working copy (ycode/third_party/libnpf) to test a libnpf
+# being changed. It has no Monocypher of its own: built inside e2e/libnpf (MONOCYPHER_SRC, default the one beside
+# LIBNPF_SRC, else deps.sh's) as ycode embeds it. A tree with its own (upstream's sources/libnpf) is built by itself.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(dirname "$here")
 build=$here/build
-LIBNPF_SRC=${LIBNPF_SRC:-/Volumes/WorkSpace/Projects/Idea/ycode/third_party/libnpf}
-MONOCYPHER_SRC=${MONOCYPHER_SRC:-$(dirname "$LIBNPF_SRC")/monocypher}
+for tool in git cmake cc go python3 nc; do
+    command -v "$tool" > /dev/null || { echo "e2e: $tool is needed and not installed" >&2; exit 1; }
+done
 mkdir -p "$build"
+. "$here/deps.sh"
 
 echo "== libnpf ($LIBNPF_SRC)"
-L="$build/libnpf"
+# a build directory for each source tree: CMake's cache keeps paths into the tree it was made for (NPF_ANLIU_DIR)
+L="$build/libnpf-$(printf '%s\n' "$LIBNPF_SRC" "$MONOCYPHER_SRC" | cksum | cut -d' ' -f1)"
 if [ -d "$LIBNPF_SRC/third_party/monocypher" ]; then
     cmake -S "$LIBNPF_SRC" -B "$L" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DNPF_PORTMAP=OFF > "$build/cmake.log" 2>&1 \
         || { tail -20 "$build/cmake.log"; exit 1; }
 else
-    L="$build/libnpf-embedded"
     cmake -S "$here/libnpf" -B "$L" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLIBNPF_SRC="$LIBNPF_SRC" \
         -DMONOCYPHER_SRC="$MONOCYPHER_SRC" > "$build/cmake.log" 2>&1 || { tail -20 "$build/cmake.log"; exit 1; }
 fi
@@ -40,10 +45,26 @@ cc -std=c99 -Wall -Wextra -O1 -DE2E_MODULE -I"$LIBNPF_SRC/include" -I"$top/inter
     "$(lib npf_common)" "$(lib anliu)" "$(lib npf_mbedtls)" "$(lib monocypher)" -lpthread -lm -o "$build/e2e"
 
 work=$(mktemp -d "$build/run.XXXXXX")
-free_port() { python3 -c 'import socket,sys; s=socket.socket(socket.AF_INET, getattr(socket,"SOCK_"+sys.argv[1])); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])' "$1"; }
-tport=$(free_port STREAM)
-uport=$(free_port DGRAM)
-pport=$(free_port DGRAM)
+# The platform's ports: free ones, below those the system gives out by itself (Linux from 32768, macOS from 49152). They
+# are bound again at each restart, while the nodes run and open sockets: one of the system's could be theirs by then.
+set -- $(python3 - <<'PY'
+import random, socket
+out = []
+for p in random.sample(range(20000, 32000), 1000):
+    try:
+        for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+            with socket.socket(socket.AF_INET, kind) as s:
+                s.bind(("0.0.0.0", p))
+    except OSError:
+        continue
+    out.append(p)
+    if len(out) == 4:
+        break
+print(*out)
+PY
+)
+[ $# = 4 ] || { echo "e2e: no free ports" >&2; exit 1; }
+tport=$1 uport=$2 pport=$3 e3port=$4
 if [ "${E2E_RELAY:-udp}" = ws ]; then uport=0; fi
 "$build/ycode-platform" init --data "$work/platform" --name "e2e" --public 127.0.0.1 --port "$tport" --udp-port "$uport"
 
@@ -106,7 +127,6 @@ set -e
 # as a LAN; --test-probe-e3: a third probe endpoint on this host, the nodes measure EIM instead of UNKNOWN), two
 # nodes with test_one_host call each other and go direct. Without the switches (above) every call stays on the relay.
 if [ "$uport" != 0 ] && [ "${E2E_P2P:-1}" != 0 ] && [ $rc = 0 ]; then
-    e3port=$(free_port DGRAM)
     kill $(cat "$work/pid"); while kill -0 $(cat "$work/pid") 2>/dev/null; do sleep 0.1; done
     echo "---- hole punching: --test-one-host --test-probe-e3 ----" >> "$work/platform.log"
     sed "s|--dev-tls|--dev-tls --test-one-host --test-probe-e3 ${E2E_UDP_BIND:-127.0.0.1}:$e3port|" "$work/start.sh" > "$work/start-p2p.sh"
