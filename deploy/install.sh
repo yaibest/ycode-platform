@@ -83,7 +83,9 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(id -u)" = 0 ] || die "run it as root (sudo sh -s -- ...)"
-probe_port() { [ -n "$pudp" ] || { pudp=3479; [ "$udp" = 3479 ] && pudp=3480; }; }   # (after the UDP port is known)
+probe_port() {   # (after the UDP port is known; `if`s: a last `[ ] &&` that is false would end the script here, set -e)
+    if [ -z "$pudp" ]; then pudp=3479; if [ "$udp" = 3479 ]; then pudp=3480; fi; fi
+}
 [ "$(uname -s)" = Linux ] || die "Linux only"
 
 # ---- the terminal: the language, asking ----
@@ -449,6 +451,9 @@ docker run -d --name $1 --restart unless-stopped --env-file $ETC/$1.docker.env $
 EOF
     chmod 700 "$ETC/$1-docker.sh"
 }
+get_image() {   # get_image IMAGE: here now, pulled or (offline) from before; false: why not in $why
+    why=$(docker pull "$1" 2>&1 >/dev/null) || docker image inspect "$1" >/dev/null 2>&1
+}
 docker_logs_wait() {   # docker_logs_wait UNIT PATTERN SECONDS: true once its log has it
     i=0; while [ $i -lt "$3" ]; do docker logs "$1" 2>&1 | grep -q "$2" && return 0; i=$((i + 1)); sleep 1; done; return 1
 }
@@ -470,6 +475,7 @@ if [ $update = 1 ]; then :; elif [ $method = docker ]; then
             [ -n "$public" ] || die "could not tell this machine's public address: give --public"
         fi
         printf 'YCP_JOIN=%s\nYCP_CONTROL=%s\nYCP_PUBLIC=%s\nYCP_REGION=%s\n' "$token" "$control" "$public" "$region" > "$ETC/$unit.docker.env"
+        get_image "$(image_of relay)" || die "no image $(image_of relay): $why"
         docker_script "$unit" "$(image_of relay)" "-p $port:443 -p $udp:3478/udp" "relay --listen :443 --port $port --udp :3478 --udp-port $udp --dev-tls"
         "$ETC/$unit-docker.sh" || die "the container did not start: docker logs $unit"
         if docker_logs_wait "$unit" "joined the platform" 30; then
@@ -495,6 +501,7 @@ if [ $update = 1 ]; then :; elif [ $method = docker ]; then
             dopts="$dopts -v $ETC/tls:/tls:ro"; tls="--cert /tls/tls.crt --key /tls/tls.key"
         else tls="--dev-tls"; fi
     fi
+    get_image "$(image_of platform)" || die "no image $(image_of platform): $why"
     docker_script "$unit" "$(image_of platform)" "$dopts" "serve --data /data --listen $listen --public $host --port $port --udp-port $udp --name $(q "$name") $tls${extra:+ $extra}"
     "$ETC/$unit-docker.sh" || die "the container did not start: docker logs $unit"
     link() { docker exec "$unit" /ycode-platform config --data /data --link 2>/dev/null; }
@@ -540,23 +547,26 @@ get_program() {
 }
 
 if [ $update = 1 ]; then   # what is installed, on this release, its settings as they were
-    n=0
+    n=0; bad=0
     if linux_installed ycode-platform || linux_installed ycode-relay; then get_program; fi
     for u in ycode-platform ycode-relay; do
         k=platform; [ $u = ycode-relay ] && k=relay
         if linux_installed "$u"; then
-            systemctl restart "$u" && n=$((n + 1)); sleep 2
+            n=$((n + 1)); systemctl restart "$u" || true; sleep 2
             if systemctl is-active --quiet "$u"; then say "$u: $(T "restarted on" "已重启，版本") $("$BIN" version 2>/dev/null)"
-            else say "$u: $(T "did not start: journalctl -u $u" "没有起来：journalctl -u $u")"; fi
+            else bad=1; say "$u: $(T "did not start: journalctl -u $u" "没有起来：journalctl -u $u")"; fi
         elif docker_installed "$u"; then
-            img=$(image_of $k)
+            img=$(image_of $k); n=$((n + 1))
+            if ! get_image "$img"; then   # (first: without it the container here, and its script, stay as they are)
+                bad=1; say "$u: $(T "not updated, it runs on as it was: no image $img (try again later)" "没有更新，仍按原来的版本运行：拿不到镜像 $img（稍后再试）")"; say "  $why"; continue
+            fi
             sed -i "s|^IMAGE=.*|IMAGE=$img|" "$ETC/$u-docker.sh"
-            if "$ETC/$u-docker.sh"; then n=$((n + 1)); sleep 2; say "$u: $(T "the container made again on" "容器已用新镜像重建：") $img ($(docker inspect -f '{{.State.Status}}' "$u" 2>/dev/null))"
-            else say "$u: $(T "did not start: docker logs $u" "没有起来：docker logs $u")"; fi
+            if "$ETC/$u-docker.sh"; then sleep 2; say "$u: $(T "the container made again on" "容器已用新镜像重建：") $img ($(docker inspect -f '{{.State.Status}}' "$u" 2>/dev/null))"
+            else bad=1; say "$u: $(T "did not start: docker logs $u" "没有起来：docker logs $u")"; fi
         fi
     done
     [ $n -gt 0 ] || say "$(T "nothing installed here to update" "这里没有已安装的服务可更新")"
-    exit 0
+    exit $bad
 fi
 
 # ---- nginx in front (this machine's): its site, checked, reloaded ----
