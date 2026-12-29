@@ -256,3 +256,27 @@ The platform answers libnpf 0.9.28 (messages `v: 1`, `acct: 2`). A newer
 libnpf in ycode needs this platform updated first (platform.md). The vectors
 in `internal/npf/testdata/vectors_go.h` are libnpf 0.9.28's
 `tests/unit/vectors_go.h` (there is no `tests/api/vectors_go.h` in 0.9.28).
+
+### Which client needs which platform
+
+The oldest platform release each client release works with. A newer platform serves the older clients.
+
+| Client | Platform, at least | What it uses there |
+|---|---|---|
+| YCode up to 0.6.0 | none | no platform in it |
+| YCode 0.7.0 to 0.9.0 | 0.1.0 | the config by its address, a number, the account (`account_login`, `#claim`, `/api/link`), share codes, relays (`relay_nodes`, `relay_pref_set`, `probe_report`) |
+| YCode 0.10.0, without its remote desktop | 0.1.0 | the same |
+| YCode 0.10.0, its remote desktop | **0.1.6** | `?model=yremote` for the desk node's number, `claim_new` for its account (4b). Before 0.1.6 the config comes back as `ycode`'s: YCode refuses it, and the desktop is only direct (no number, no relay) |
+| YRemote 0.1.0, 0.1.1 | **0.1.6** | `?model=yremote`, `device_list`, the model's relay terms (4b). Before 0.1.6 it takes the `ycode` config it is given: its computers enrol as `ycode`'s, under that model's relay terms, and "My devices" stays empty |
+
+- Direct connections (hole punching) need a platform of 0.1.3; before it every session stays on the relay, whatever
+  the client.
+- A host keeps the model it enrolled with: one YRemote enrolled on a platform before 0.1.6 stays `ycode`'s after the
+  update, also with the `yremote` config; only a new identity (its node folder removed) enrols as `yremote`, with a new
+  number.
+- **The rule**: a change of what a client asks of the platform (a message, a field, an HTTP path, a model) changes this
+  table in the same commit.
+
+*Tested* (2026-12-29): YCode 0.10.0's host and desk node on 0.1.0, 0.1.5 and this version; YRemote 0.1.1's code on
+0.1.5 and this version; v0.1.5's data under this version (`TestUpgradeFrom015`). The other rows are read from the
+code at the tags.

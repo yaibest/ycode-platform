@@ -138,10 +138,14 @@ type enrollOpts struct {
 	serial string
 	hw     []string // item kinds; each item's hash from its kind
 	badSig bool
+	model  string // "" ycode
 }
 
 func (p *testPlat) enroll(c *tclient, o enrollOpts) *Msg {
-	cred, _ := p.k.ModelCred("ycode")
+	if o.model == "" {
+		o.model = "ycode"
+	}
+	cred, _ := p.k.ModelCred(o.model)
 	vc, mc, seed, err := npf.ParseModelCredential(cred)
 	if err != nil {
 		p.t.Fatal(err)
@@ -169,7 +173,7 @@ func (p *testPlat) enroll(c *tclient, o enrollOpts) *Msg {
 	}
 	chain := append(append([]byte{}, vc.Raw...), mc.Raw...)
 	id := c.req("enroll", obj{"model_chain": npf.B64(chain), "serial": o.serial, "hw": hw,
-		"sign_pub": npf.B64(c.id.SignPub[:]), "sig_v": npf.B64(sv), "sig_d": npf.B64(sd), "model": "ycode"})
+		"sign_pub": npf.B64(c.id.SignPub[:]), "sig_v": npf.B64(sv), "sig_d": npf.B64(sd), "model": o.model})
 	return c.reply(id, nil)
 }
 

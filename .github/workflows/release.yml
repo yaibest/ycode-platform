@@ -71,7 +71,69 @@ jobs:
           PRE: ${{ needs.check.outputs.prerelease }}
         run: |
           owner=$(echo "$GITHUB_REPOSITORY_OWNER" | tr A-Z a-z)
-          cat > notes.md <<NOTES
+          # what the version brings, for who runs a platform: written here before its tag, in place of the last one's
+          # (another version gets only the install part below). Which client needs it: CONTRACT.md section 5
+          : > notes.md
+          case "$VERSION" in 0.1.6|0.1.6-*) cat > notes.md <<'NEWS'
+          ## Update if you use YCode's remote desktop or YRemote
+
+          **YCode's remote desktop (YCode 0.10.0) and YRemote (0.1.0, 0.1.1) need this version of the platform.** YCode without the remote desktop works with the platform you have.
+
+          On an older platform:
+
+          - YCode's remote desktop works only where the two computers reach each other directly: it gets no number and no relay.
+          - YRemote's computers are registered as YCode's: relayed at YCode's rate (128 kbit/s on the default Free plan), and "My devices" stays empty.
+
+          ### New
+
+          - **YRemote is served beside YCode**: the same accounts, relays and share codes. Its credential is made at the first start, nothing to set.
+          - **A relay rate and monthly traffic of its own for YRemote** in each plan. Your Free plan gets 3 Mbit/s and 10 GB once; your other plans use their own rate and traffic for it until you set these in the console (Plans).
+          - **A computer's remote desktop belongs to that computer's account**: its relayed traffic counts there, under YRemote's terms, and it does not count as another computer of the plan.
+          - **Direct connections come sooner**: a call made right after login no longer waits up to 2 seconds for its first try.
+
+          ### Updating
+
+          1. Back up the data directory (`/var/lib/ycode-platform`, or the container's volume).
+          2. `curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/install.sh | sudo sh -s -- --update`. It updates a service or a container it installed. Containers made by hand: pull the new image and make the container again. The platform first, then its relay servers.
+          3. YCode: on the computer to be viewed, turn "Allow the remote desktop" off and on again.
+          4. YRemote: set the platform's address again.
+
+          Accounts, computers and their numbers stay, and so do the links and configs you gave out.
+
+          A computer YRemote registered on an older platform stays one of YCode's after the update. To register it again: quit YRemote, delete the `host-…` folder of that platform in `~/.yremote` (Windows: `%USERPROFILE%\.yremote`), start it and set the address again. It gets a new number; remove the old one on your account page.
+
+          ---
+
+          ## 用 YCode 远程桌面或 YRemote 的，请升级
+
+          **YCode 的远程桌面（YCode 0.10.0）和 YRemote（0.1.0、0.1.1）需要这个版本的平台。** 只用 YCode、不用远程桌面的，现有的平台可以继续用。
+
+          在更早的平台上：
+
+          - YCode 的远程桌面只有两台电脑能直接连通时才能用：它拿不到编号，也走不了中转。
+          - YRemote 的电脑会登记成 YCode 的：中转按 YCode 的速率（默认的 Free 套餐是 128 kbit/s），“我的设备”一直是空的。
+
+          ### 新增
+
+          - **平台同时服务 YCode 和 YRemote**：账号、中转、分享码共用。YRemote 的凭证在第一次启动时自动生成，不用设置。
+          - **每个套餐可以给 YRemote 单独设中转速率和每月流量**。Free 套餐会自动加上一次 3 Mbit/s、10 GB；其他套餐先用套餐本身的速率和流量，要单独设就到控制台的“套餐”里改。
+          - **远程桌面归到那台电脑所在的账号**：中转流量算在这个账号里，按 YRemote 的额度算，不多占套餐的电脑数。
+          - **直连更快**：登录后马上发起的连接，第一次尝试不用再等最多 2 秒。
+
+          ### 怎么升级
+
+          1. 备份数据目录（`/var/lib/ycode-platform`，或者容器的卷）。
+          2. 运行 `curl -fsSL https://github.com/yaibest/ycode-platform/releases/latest/download/install.sh | sudo sh -s -- --update`，安装脚本装的服务和容器都会更新。手动建的容器：拉取新镜像，重新创建容器。先更新平台，再更新中转服务器。
+          3. YCode：在被控的那台电脑上，把“允许远程桌面”关掉再打开。
+          4. YRemote：重新设置一次平台地址。
+
+          账号、电脑和编号都保留，已经发出去的链接和配置继续有效。
+
+          在旧平台上登记过的 YRemote 电脑，升级后仍算作 YCode 的电脑。要重新登记：退出 YRemote，删掉 `~/.yremote`（Windows 是 `%USERPROFILE%\.yremote`）里这个平台的 `host-…` 文件夹，再启动并重新设置地址。它会得到一个新编号；旧的可以在账号页移除。
+
+          NEWS
+          ;; esac
+          cat >> notes.md <<NOTES
           ## Install
 
           The platform, on Linux with systemd (a certificate from Let's Encrypt):
