@@ -8,6 +8,9 @@ import (
 
 // this server's own relay: on, fallback, off; its plans and capacity; nothing may take a call; the console's API
 func TestLocalRelay(t *testing.T) {
+	every := nodeStatsEvery
+	nodeStatsEvery = 20 * time.Millisecond // (what the relay server holds is known here by its stats: full below)
+	defer func() { nodeStatsEvery = every }()
 	p := newPlat(t, func(c *Config) { c.LocalRelayCap = 4 })
 	AddAccount(p.dir, "admin", "", "adminpass1", true)
 	a := p.web()
@@ -30,21 +33,45 @@ func TestLocalRelay(t *testing.T) {
 	tok, nid := out["token"].(string), out["id"].(string)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	made := make(chan *Relay, 1)
 	go RunRelayNode(ctx, NodeConfig{Join: tok, Control: "ws://" + p.addr + "/node", Public: "127.0.0.1", Listen: "127.0.0.1:0",
-		UDP: []string{"127.0.0.1:0"}, UDPPort: 1, TCPPort: 1, NoTLS: true, Capacity: 10})
-	for deadline := time.Now().Add(5 * time.Second); r.nodesOnline() == 0 && time.Now().Before(deadline); {
-		time.Sleep(20 * time.Millisecond)
+		UDP: []string{"127.0.0.1:0"}, UDPPort: 1, TCPPort: 1, NoTLS: true, Capacity: 10, onRelay: func(x *Relay) { made <- x }})
+	edge := <-made
+	within := func(what string, ok func() bool) { // (long: a busy computer; it goes on as soon as it is so)
+		t.Helper()
+		for deadline := time.Now().Add(30 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("not in 30 s: " + what)
+			}
+		}
 	}
+	within("the relay server joins", func() bool { return r.nodesOnline() == 1 })
 	r.mu.Lock()
 	node := r.nodes[nid]
 	r.mu.Unlock()
 	if node == nil {
-		t.Fatal("the relay server did not join")
+		t.Fatal("another relay server joined")
 	}
+	// the relay server full, or empty: it holds that many allocations itself, and the platform has heard so. (Not
+	// node.allocs set from here: its next stats, the first of them right after it joined, would put it back.)
 	full := func(on bool) {
-		node.mu.Lock()
-		node.allocs = map[bool]int{true: node.capacity, false: 0}[on]
-		node.mu.Unlock()
+		t.Helper()
+		want := 0
+		if on {
+			want = node.capacity
+			for i := 0; i < want; i++ {
+				edge.fixedAlloc([8]byte{byte(i)}, [32]byte{}, "udp", 0)
+			}
+		} else {
+			edge.mu.Lock()
+			clear(edge.byHint)
+			edge.mu.Unlock()
+		}
+		within("the relay server's stats", func() bool {
+			node.mu.Lock()
+			defer node.mu.Unlock()
+			return node.allocs == want
+		})
 	}
 	where := func(level int) string {
 		n, ok := r.pick(&nodeSel{level: level})

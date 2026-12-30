@@ -79,10 +79,10 @@ own version, unless `--image`/`YCP_IMAGE` says another). Tags: `X.Y.Z`, `X.Y`,
 **CI** (`.github/workflows/`): `ci.yml` on each push and pull request (gofmt,
 vet, the tests, the Linux builds; `web/dist` built again from `web/src` must come
 out the same; both images built, pushed on main). `release.yml` on a tag
-`vX.Y.Z` (`vX.Y.Z-rc.N` a prerelease): the tests, then `deploy/build-release.sh`
-with the secret `RELEASE_KEY` (the Ed25519 key, PEM) and a GitHub release of its
-files (the binaries, `SHA256SUMS`, `SHA256SUMS.sig`, `install.sh`), and the two
-images tagged with the version.
+`vX.Y.Z` (`vX.Y.Z-rc.N` a prerelease): the tests, then the two images tagged
+with the version, and once both are pushed `deploy/build-release.sh` with the
+secret `RELEASE_KEY` (the Ed25519 key, PEM) and a GitHub release of its files
+(the binaries, `SHA256SUMS`, `SHA256SUMS.sig`, `install.sh`).
 
 **Releases**: `deploy/build-release.sh OUT VERSION KEY.pem BASE_URL` builds
 linux/amd64 and linux/arm64, `SHA256SUMS`, its signature, and the `install.sh`

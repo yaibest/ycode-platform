@@ -1,4 +1,6 @@
-# A release: push a tag vX.Y.Z (or vX.Y.Z-rc.N, a prerelease). Tests, then:
+# A release: push a tag vX.Y.Z (or vX.Y.Z-rc.N, a prerelease). Tests, then the images, then the GitHub
+# release: it is made only once both images are pushed, so who sees the version can pull it; an image that fails, no
+# release (run the failed jobs again).
 #   - the GitHub release: ycode-platform-linux-{amd64,arm64} (the same binary is the platform and a relay server:
 #     `ycode-platform relay ...`), SHA256SUMS signed with Ed25519 (SHA256SUMS.sig), and install.sh with this
 #     release's address and the key's public half (deploy/build-release.sh)
@@ -38,8 +40,8 @@ jobs:
       - run: go vet ./...
       - run: go test ./... -count=1
 
-  binaries:
-    needs: check
+  binaries:   # makes the release public: after the images (they take nothing from it)
+    needs: [check, images]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
